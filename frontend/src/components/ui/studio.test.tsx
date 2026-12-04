@@ -69,7 +69,7 @@ describe("工作台交互增强", () => {
 
     expect(screen.getByText("检测输入")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "宽屏审计" }));
-    expect(screen.queryByText("检测输入")).toBeNull();
+    expect(screen.queryByRole("heading", {name:"检测输入"})).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "展开输入栏" }));
     expect(screen.getByText("检测输入")).toBeTruthy();
   });

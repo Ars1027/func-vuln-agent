@@ -1,5 +1,4 @@
-import { BookOpen, Check, ChevronDown, Code2, Copy, FileSearch } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowUpLeft, BookOpen, Check, ChevronDown, Code2, Copy, FileSearch } from "lucide-react";
 
 import type { Evidence } from "../api/types";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
@@ -9,6 +8,7 @@ interface Props {
   evidence: Evidence[];
   referencedIds: Set<string>;
   selectedId: string | null;
+  onReturn?: () => void;
   onSelect: (id: string) => void;
 }
 
@@ -36,7 +36,7 @@ function CopySnippetButton({ content }: { content: string }) {
       ) : (
         <Copy size={11} aria-hidden="true" />
       )}
-      {state === "copied" ? "已复制" : "复制片段"}
+      {state === "copied" ? "已复制" : state === "failed" ? "复制失败" : "复制片段"}
     </button>
   );
 }
@@ -45,23 +45,7 @@ function CopySnippetButton({ content }: { content: string }) {
  * 证据检视器：代码证据按真实 start_line..end_line 映射源码行号并做 C/C++ 词法着色，
  * 历史证据展示 case_id、数据来源与原文片段。
  */
-export function EvidenceList({ evidence, referencedIds, selectedId, onSelect }: Props) {
-  const containerRef = useRef<HTMLUListElement>(null);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-
-  useEffect(() => {
-    if (selectedId === null) {
-      return;
-    }
-    setExpanded((previous) =>
-      previous[selectedId] ? previous : { ...previous, [selectedId]: true },
-    );
-    const node = containerRef.current?.querySelector(
-      `[data-evidence-id="${CSS.escape(selectedId)}"]`,
-    );
-    node?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
-  }, [selectedId]);
-
+export function EvidenceList({ evidence, referencedIds, selectedId, onSelect, onReturn }: Props) {
   if (evidence.length === 0) {
     return (
       <div className="section section--flush">
@@ -83,9 +67,9 @@ export function EvidenceList({ evidence, referencedIds, selectedId, onSelect }: 
         证据
         <span className="muted"> {evidence.length}</span>
       </h3>
-      <ul className="evidence-list" ref={containerRef}>
+      <ul className="evidence-list">
         {evidence.map((item) => {
-          const isOpen = expanded[item.id] ?? false;
+          const isOpen = item.id === selectedId;
           const isSelected = item.id === selectedId;
           const rawLines = item.content.split("\n");
           // 若末尾有单个换行符则不额外渲染空行号
@@ -104,10 +88,7 @@ export function EvidenceList({ evidence, referencedIds, selectedId, onSelect }: 
               <button
                 type="button"
                 className="evidence__head"
-                onClick={() => {
-                  setExpanded((previous) => ({ ...previous, [item.id]: !isOpen }));
-                  onSelect(item.id);
-                }}
+                onClick={() => onSelect(item.id)}
                 aria-expanded={isOpen}
               >
                 <code className="evidence__id">{item.id}</code>
@@ -144,6 +125,12 @@ export function EvidenceList({ evidence, referencedIds, selectedId, onSelect }: 
                       </code>
                     </p>
                     <CopySnippetButton content={item.content} />
+                    {onReturn && (
+                      <button type="button" className="return-link" onClick={onReturn}>
+                        <ArrowUpLeft size={13} />
+                        返回原判定
+                      </button>
+                    )}
                   </div>
 
                   {item.kind === "code" ? (

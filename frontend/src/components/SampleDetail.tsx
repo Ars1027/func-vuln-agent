@@ -1,13 +1,9 @@
 import { Clock, Cpu, Scale, Wrench } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
 
 import type { Measurement, Mode } from "../api/types";
-import { idxKey } from "../state/idx";
 import type { SampleState } from "../state/store";
 import { ErrorNotice } from "./ErrorNotice";
-import { EvidenceList } from "./EvidenceList";
 import { HypothesisGroups } from "./HypothesisGroups";
-import { TraceList } from "./TraceList";
 import { IdxBadge, PredictionChip, SampleStatusChip } from "./chips";
 import { ConditionBreakdown } from "./ui/ConditionBreakdown";
 
@@ -15,26 +11,19 @@ interface Props {
   sample: SampleState;
   mode: Mode | null;
   measurement?: Measurement;
+  selectedEvidenceId: string | null;
+  onSelectEvidence: (id: string, trigger: HTMLButtonElement) => void;
 }
 
-export function SampleDetail({ sample, mode, measurement }: Props) {
-  const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | null>(null);
-  const sampleKey = idxKey(sample.idx);
-
-  // 切换样本时清空证据选择，避免把上一个样本的引用带到当前样本。
-  useEffect(() => {
-    setSelectedEvidenceId(null);
-  }, [sampleKey]);
-
-  const referencedIds = useMemo(
-    () => new Set(sample.analysis.conditions.flatMap((condition) => condition.evidence_ids)),
-    [sample.analysis.conditions],
-  );
-
-  const selectEvidence = (id: string) => setSelectedEvidenceId(id);
-
+export function SampleDetail({
+  sample,
+  mode,
+  measurement,
+  selectedEvidenceId,
+  onSelectEvidence,
+}: Props) {
   return (
-    <div className="sample-detail" key={sampleKey}>
+    <div className="sample-detail">
       <header className="sample-detail__head">
         <div className="sample-detail__badges">
           <IdxBadge idx={sample.idx} />
@@ -93,30 +82,12 @@ export function SampleDetail({ sample, mode, measurement }: Props) {
         </p>
       )}
 
-      <div className="inspector-split">
-        <div className="inspector-pane">
-          <HypothesisGroups
-            sample={sample}
-            mode={mode}
-            selectedEvidenceId={selectedEvidenceId}
-            onSelectEvidence={selectEvidence}
-          />
-        </div>
-
-        <div className="inspector-pane inspector-pane--sticky">
-          <EvidenceList
-            evidence={sample.analysis.evidence}
-            referencedIds={referencedIds}
-            selectedId={selectedEvidenceId}
-            onSelect={selectEvidence}
-          />
-          <TraceList
-            trace={sample.analysis.trace}
-            selectedEvidenceId={selectedEvidenceId}
-            onSelectEvidence={selectEvidence}
-          />
-        </div>
-      </div>
+      <HypothesisGroups
+        sample={sample}
+        mode={mode}
+        selectedEvidenceId={selectedEvidenceId}
+        onSelectEvidence={onSelectEvidence}
+      />
     </div>
   );
 }
