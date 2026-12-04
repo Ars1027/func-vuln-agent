@@ -7,6 +7,8 @@ import { describeError, type DisplayError } from "../lib/errors";
 import { idxKey, idxLabel } from "../state/idx";
 import { sampleList, type SampleState, type TaskState } from "../state/store";
 import { FailureList } from "./FailureList";
+import { useReportChat } from "../hooks/useReportChat";
+import { ReportDiscussion } from "./ReportDiscussion";
 import { SampleConsole } from "./SampleConsole";
 import { BayHead } from "./BayHead";
 import { SampleList } from "./SampleList";
@@ -150,6 +152,7 @@ export function ResultPanel({
   );
 
   const selected = selectedKey === null ? undefined : state.samples[selectedKey];
+  const chat = useReportChat(state.taskId, selected?.idx);
   return (
     <main className="console-main">
       {wide && samples.length > 0 && (
@@ -218,6 +221,9 @@ export function ResultPanel({
           taskId={state.taskId}
           mode={state.mode}
           sample={selected}
+          discussion={
+            selected?.prediction != null && <ReportDiscussion chat={chat} idx={selected.idx} />
+          }
           measurement={selectedKey ? measurementsByKey.get(selectedKey) : undefined}
           failures={
             <FailureList

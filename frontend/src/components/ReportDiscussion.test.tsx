@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { askAboutReport } from "../api/client";
-import { ReportDiscussion } from "./ReportDiscussion";
+import { useReportChat } from "../hooks/useReportChat";
+import { ReportDiscussion as ChatPanel } from "./ReportDiscussion";
+
+function ReportDiscussion({ taskId, idx }: { taskId: string; idx: string | number }) {
+  const chat = useReportChat(taskId, idx);
+  return <ChatPanel key={JSON.stringify([taskId, idx])} chat={chat} idx={idx} />;
+}
 
 vi.mock("../api/client", () => ({ askAboutReport: vi.fn() }));
 afterEach(() => {
@@ -66,4 +72,48 @@ it("发送失败后恢复草稿，可用同一个发送按钮重试", async () =
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
   await screen.findByText("已恢复");
   expect(screen.getAllByText("我的问题")).toHaveLength(1);
+});
+
+it("隔离任务和样本，在切换期间保留草稿、请求和后续上下文", async () => {
+  let reply!: (v: { answer: string }) => void;
+  vi.mocked(askAboutReport).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        reply = resolve;
+      }),
+  );
+  const { rerender } = render(<ReportDiscussion taskId="A" idx={1} />);
+  const draft = (value: string) =>
+    fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+  const send = () => fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  draft("整数样本的问题");
+  send();
+  rerender(<ReportDiscussion taskId="A" idx="1" />);
+  expect(screen.queryByText("正在思考中")).toBeNull();
+  draft("字符串样本的草稿");
+  rerender(<ReportDiscussion taskId="A" idx={1} />);
+  expect(screen.getByText("正在思考中")).toBeTruthy();
+  rerender(<ReportDiscussion taskId="B" idx={1} />);
+  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+  vi.mocked(askAboutReport).mockResolvedValueOnce({ answer: "B 的回答" });
+  draft("B 的问题");
+  send();
+  await screen.findByText("B 的回答");
+  expect(askAboutReport).toHaveBeenLastCalledWith("B", 1, "B 的问题", []);
+  await act(async () => reply({ answer: "A 的回答" }));
+  expect(screen.queryByText("A 的回答")).toBeNull();
+  rerender(<ReportDiscussion taskId="A" idx="1" />);
+  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("字符串样本的草稿");
+  expect(screen.queryByText("A 的回答")).toBeNull();
+  rerender(<ReportDiscussion taskId="A" idx={1} />);
+  expect(screen.getByText("A 的回答")).toBeTruthy();
+  expect(screen.queryByText("B 的回答")).toBeNull();
+  vi.mocked(askAboutReport).mockResolvedValueOnce({ answer: "继续回答" });
+  draft("继续");
+  send();
+  await screen.findByText("继续回答");
+  expect(askAboutReport).toHaveBeenLastCalledWith("A", 1, "继续", [
+    { role: "user", content: "整数样本的问题" },
+    { role: "assistant", content: "A 的回答" },
+  ]);
 });

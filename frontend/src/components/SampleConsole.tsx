@@ -4,7 +4,6 @@ import type { Measurement, Mode } from "../api/types";
 import type { SampleState } from "../state/store";
 import { BayHead } from "./BayHead";
 import { EvidenceList } from "./EvidenceList";
-import { ReportDiscussion } from "./ReportDiscussion";
 import { SampleDetail } from "./SampleDetail";
 import { StandbyScope } from "./StandbyScope";
 import { TraceList } from "./TraceList";
@@ -15,9 +14,10 @@ interface Props {
   mode: Mode | null;
   measurement?: Measurement;
   failures: ReactNode;
+  discussion: ReactNode;
 }
 
-export function SampleConsole({ taskId, sample, mode, measurement, failures }: Props) {
+export function SampleConsole({ taskId, sample, mode, measurement, failures, discussion }: Props) {
   const [view, setView] = useState<"evidence" | "trace">("evidence");
   const [inspection, setInspection] = useState<{
     openIds: Set<string>;
@@ -143,9 +143,7 @@ export function SampleConsole({ taskId, sample, mode, measurement, failures }: P
                 selectedEvidenceId={selected}
                 onSelectEvidence={locate}
               />
-              {sample.prediction != null && taskId && (
-                <ReportDiscussion taskId={taskId} idx={sample.idx} />
-              )}
+              {discussion}
             </>
           ) : (
             <div className="blank-log">
