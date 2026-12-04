@@ -19,17 +19,32 @@ interface Props {
 
 export function SampleConsole({ taskId, sample, mode, measurement, failures }: Props) {
   const [view, setView] = useState<"evidence" | "trace">("evidence");
-  const [choice, setChoice] = useState<string | null>(null);
+  const [inspection, setInspection] = useState<{
+    openIds: Set<string>;
+    active: string | null;
+  } | null>(null);
   const [jump, setJump] = useState<{ id: string } | null>(null);
-  const [origin, setOrigin] = useState<HTMLButtonElement | null>(null);
+  const [origin, setOrigin] = useState<{ id: string; button: HTMLButtonElement } | null>(null);
   const monitor = useRef<HTMLDivElement>(null);
   const evidence = sample?.analysis.evidence ?? [];
-  const selected =
-    choice ?? evidence.find((item) => item.kind === "code")?.id ?? evidence[0]?.id ?? null;
+  const initialId = evidence.find((item) => item.kind === "code")?.id ?? evidence[0]?.id ?? null;
+  const openIds = inspection?.openIds ?? new Set(initialId ? [initialId] : []);
+  const selected = inspection ? inspection.active : initialId;
+  function changeEvidence(id: string, toggle: boolean) {
+    setInspection((previous) => {
+      const next = new Set(previous?.openIds ?? (initialId ? [initialId] : []));
+      if (toggle && next.delete(id)) {
+        const active = previous ? previous.active : initialId;
+        return { openIds: next, active: active === id ? null : active };
+      }
+      next.add(id);
+      return { openIds: next, active: id };
+    });
+  }
   function locate(id: string, trigger?: HTMLButtonElement) {
-    setOrigin(trigger ?? null);
+    setOrigin(trigger ? { id, button: trigger } : null);
     setView("evidence");
-    setChoice(id);
+    changeEvidence(id, false);
     setJump({ id });
   }
   useLayoutEffect(() => {
@@ -78,15 +93,17 @@ export function SampleConsole({ taskId, sample, mode, measurement, failures }: P
               evidence={evidence}
               referencedIds={new Set(sample?.analysis.conditions.flatMap((c) => c.evidence_ids))}
               selectedId={selected}
-              onSelect={(id) => {
-                setChoice(id);
+              openIds={openIds}
+              returnId={origin?.id}
+              onToggle={(id) => {
+                changeEvidence(id, true);
                 setJump(null);
               }}
               onReturn={
                 origin
                   ? () => {
-                      origin.focus({ preventScroll: true });
-                      origin.scrollIntoView?.({ block: "center" });
+                      origin.button.focus({ preventScroll: true });
+                      origin.button.scrollIntoView?.({ block: "center" });
                       setOrigin(null);
                     }
                   : undefined

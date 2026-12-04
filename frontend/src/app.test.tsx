@@ -220,15 +220,32 @@ describe("App 单条检测流程", () => {
     expect(document.activeElement).toBe(citation);
   });
 
-  it("增量事件到达时保留手动选中的历史证据", async () => {
+  it("证据可独立展开和收起，增量更新和引用定位保留其他展开项", async () => {
     await submitSingleSample();
     await emit(DEMO_TASK_EVENTS.slice(0, 7));
-    fireEvent.click(screen.getByRole("button", { name: /^e2/ }));
+    const code = () => screen.getByRole("button", { name: /^e1.*当前快照代码/ });
+    const history = () => screen.getByRole("button", { name: /^e2.*历史案例/ });
+    fireEvent.click(history());
     await emit(DEMO_TASK_EVENTS.slice(7));
-    expect(screen.getByRole("button", { name: /^e2/ }).getAttribute("aria-expanded")).toBe("true");
+    expect(code().getAttribute("aria-expanded")).toBe("true");
+    expect(history().getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(code());
+    expect(code().getAttribute("aria-expanded")).toBe("false");
+    expect(history().getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: /取证记录/ }));
+    const citation = within(document.querySelector(".condition") as HTMLElement).getByRole(
+      "button",
+      { name: "e1" },
+    );
+    fireEvent.click(citation);
+    expect(code().getAttribute("aria-expanded")).toBe("true");
+    expect(history().getAttribute("aria-expanded")).toBe("true");
     expect(
-      screen.getByRole("button", { name: /^e1.*当前快照代码/ }).getAttribute("aria-expanded"),
-    ).toBe("false");
+      screen
+        .getByRole("button", { name: "返回原判定" })
+        .closest("[data-evidence-id]")
+        ?.getAttribute("data-evidence-id"),
+    ).toBe("e1");
   });
 
   it("忽略重放的重复事件与迟到的旧快照", async () => {

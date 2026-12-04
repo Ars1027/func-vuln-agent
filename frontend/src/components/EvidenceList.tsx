@@ -9,7 +9,9 @@ interface Props {
   referencedIds: Set<string>;
   selectedId: string | null;
   onReturn?: () => void;
-  onSelect: (id: string) => void;
+  openIds: ReadonlySet<string>;
+  returnId?: string;
+  onToggle: (id: string) => void;
 }
 
 const KIND_LABELS: Record<Evidence["kind"], string> = {
@@ -45,7 +47,15 @@ function CopySnippetButton({ content }: { content: string }) {
  * 证据检视器：代码证据按真实 start_line..end_line 映射源码行号并做 C/C++ 词法着色，
  * 历史证据展示 case_id、数据来源与原文片段。
  */
-export function EvidenceList({ evidence, referencedIds, selectedId, onSelect, onReturn }: Props) {
+export function EvidenceList({
+  evidence,
+  referencedIds,
+  selectedId,
+  openIds,
+  onToggle,
+  returnId,
+  onReturn,
+}: Props) {
   if (evidence.length === 0) {
     return (
       <div className="section section--flush">
@@ -69,7 +79,7 @@ export function EvidenceList({ evidence, referencedIds, selectedId, onSelect, on
       </h3>
       <ul className="evidence-list">
         {evidence.map((item) => {
-          const isOpen = item.id === selectedId;
+          const isOpen = openIds.has(item.id);
           const isSelected = item.id === selectedId;
           const rawLines = item.content.split("\n");
           // 若末尾有单个换行符则不额外渲染空行号
@@ -88,7 +98,7 @@ export function EvidenceList({ evidence, referencedIds, selectedId, onSelect, on
               <button
                 type="button"
                 className="evidence__head"
-                onClick={() => onSelect(item.id)}
+                onClick={() => onToggle(item.id)}
                 aria-expanded={isOpen}
               >
                 <code className="evidence__id">{item.id}</code>
@@ -125,7 +135,7 @@ export function EvidenceList({ evidence, referencedIds, selectedId, onSelect, on
                       </code>
                     </p>
                     <CopySnippetButton content={item.content} />
-                    {onReturn && (
+                    {onReturn && item.id === returnId && (
                       <button type="button" className="return-link" onClick={onReturn}>
                         <ArrowUpLeft size={13} />
                         返回原判定

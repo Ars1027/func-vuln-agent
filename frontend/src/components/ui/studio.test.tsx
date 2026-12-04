@@ -182,9 +182,8 @@ describe("工作台交互增强", () => {
     expect(within(sampleListEl).getAllByRole("button")).toHaveLength(1);
     expect(within(sampleListEl).getByText('"safe-item"')).toBeTruthy();
 
-    // 切回“全部”并展开代码证据，校验源码真实行号 40、41
+    // 切回“全部”并检查默认展开的代码证据，校验源码真实行号 40、41
     fireEvent.click(screen.getByRole("button", { name: "全部" }));
-    fireEvent.click(screen.getByRole("button", { name: /^e1/ }));
     const gutter = document.querySelector(".code-gutter");
     expect(gutter?.textContent).toBe("4041");
 
