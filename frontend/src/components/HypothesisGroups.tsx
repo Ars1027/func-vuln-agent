@@ -9,13 +9,13 @@ interface Props {
   sample: SampleState;
   mode: Mode | null;
   selectedEvidenceId: string | null;
-  onSelectEvidence: (id: string) => void;
+  onSelectEvidence: (id: string, trigger: HTMLButtonElement) => void;
 }
 
 interface ConditionRowProps {
   condition: Condition;
   selectedEvidenceId: string | null;
-  onSelectEvidence: (id: string) => void;
+  onSelectEvidence: (id: string, trigger: HTMLButtonElement) => void;
 }
 
 /** 单个条件：状态变化时闪一下，提示“这条刚被更新”。 */
@@ -44,8 +44,8 @@ function ConditionRow({ condition, selectedEvidenceId, onSelectEvidence }: Condi
                 key={id}
                 type="button"
                 className={`evidence-chip ${id === selectedEvidenceId ? "is-active" : ""}`}
-                onClick={() => onSelectEvidence(id)}
-                title="在右侧证据检视器中定位并展开原文"
+                onClick={event => onSelectEvidence(id, event.currentTarget)}
+                title="在中央证据监视器中定位并展开原文"
               >
                 {id}
               </button>

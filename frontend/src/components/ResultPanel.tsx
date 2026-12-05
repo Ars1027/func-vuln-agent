@@ -1,18 +1,18 @@
-import { PanelLeftOpen, Search } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Search } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { getMeasurements } from "../api/client";
-import type { Failure, Measurement } from "../api/types";
+import type { Measurement } from "../api/types";
 import { describeError, type DisplayError } from "../lib/errors";
 import { idxKey, idxLabel } from "../state/idx";
 import { sampleList, type SampleState, type TaskState } from "../state/store";
 import { FailureList } from "./FailureList";
+import { useReportChat } from "../hooks/useReportChat";
 import { ReportDiscussion } from "./ReportDiscussion";
-import { SampleDetail } from "./SampleDetail";
+import { SampleConsole } from "./SampleConsole";
+import { BayHead } from "./BayHead";
 import { SampleList } from "./SampleList";
 import { TaskSummary } from "./TaskSummary";
-import { EmptyState } from "./ui/EmptyState";
-import { Skeleton } from "./ui/Skeleton";
 
 type SampleFilter = "all" | "vuln" | "safe" | "running" | "failed";
 
@@ -50,27 +50,25 @@ function matchesFilter(sample: SampleState, filter: SampleFilter, query: string)
 interface Props {
   state: TaskState;
   loading: boolean;
-  startedAt: number | null;
   loadError: DisplayError | null;
   downloadError: DisplayError | null;
   onReload: () => void;
   onDownload: () => void;
   onClearDownloadError: () => void;
-  inputCollapsed?: boolean;
-  onExpandInput?: () => void;
+  input: ReactNode;
+  wide: boolean;
 }
 
 export function ResultPanel({
   state,
   loading,
-  startedAt,
   loadError,
   downloadError,
   onReload,
   onDownload,
   onClearDownloadError,
-  inputCollapsed = false,
-  onExpandInput,
+  input,
+  wide,
 }: Props) {
   const samples = sampleList(state);
   const firstKey = state.order[0] ?? null;
@@ -94,6 +92,7 @@ export function ResultPanel({
   // 切换任务时重置筛选与遥测面板状态
   useEffect(() => {
     telemetryReqId.current += 1;
+    setSelectedKey(null);
     setFilter("all");
     setQuery("");
     setTelemetryOpen(false);
@@ -152,149 +151,108 @@ export function ResultPanel({
     [samples, filter, query],
   );
 
-  if (state.taskId === null) {
-    return (
-      <section className="panel panel--placeholder">
-        <EmptyState
-          title="检测过程与报告"
-          description="提交单样本或批量任务后，这里实时展示任务计数、漏洞假设与成立条件矩阵、带行号源码证据及自主取证轨迹。"
-          hint={
-            <>
-              演示入口只接受 <code>examples/synthetic.jsonl</code> 中的合成样例。
-            </>
-          }
-        >
-          <div className="workflow-steps">
-            <div className="workflow-step">
-              <span className="workflow-step__num">01</span>
-              <p className="workflow-step__title">准备单版本快照</p>
-              <p className="workflow-step__desc">
-                输入 C/C++ 函数并显式指定修复提交或父提交，严格隔离标签与 diff。
-              </p>
-            </div>
-            <div className="workflow-step">
-              <span className="workflow-step__num">02</span>
-              <p className="workflow-step__title">条件驱动自主取证</p>
-              <p className="workflow-step__desc">
-                结合历史案例线索提出待核实条件，按需搜索并读取当前快照源码。
-              </p>
-            </div>
-            <div className="workflow-step">
-              <span className="workflow-step__num">03</span>
-              <p className="workflow-step__title">核对反证与导出</p>
-              <p className="workflow-step__desc">
-                区分支持证据、反证与待确认条件，支持一键导出标准 result.jsonl。
-              </p>
-            </div>
-          </div>
-          {inputCollapsed && onExpandInput !== undefined && (
-            <button type="button" className="button mt-4" onClick={onExpandInput}>
-              <PanelLeftOpen size={14} aria-hidden="true" />
-              展开检测输入面板
-            </button>
-          )}
-        </EmptyState>
-      </section>
-    );
-  }
-
   const selected = selectedKey === null ? undefined : state.samples[selectedKey];
-  const selectFailure = (failure: Failure) => setSelectedKey(idxKey(failure.idx));
-
+  const chat = useReportChat(state.taskId, selected?.idx);
   return (
-    <section className="panel">
-      <TaskSummary
-        state={state}
-        loading={loading}
-        startedAt={startedAt}
-        loadError={loadError}
-        downloadError={downloadError}
-        onReload={onReload}
-        onDownload={onDownload}
-        onClearDownloadError={onClearDownloadError}
-        telemetryOpen={telemetryOpen}
-        measurements={measurements}
-        measurementsLoading={measurementsLoading}
-        measurementsError={measurementsError}
-        onToggleTelemetry={toggleTelemetry}
-        onRefreshTelemetry={refreshTelemetry}
-      />
-
-      <FailureList
-        failures={state.failures}
-        taskError={state.taskError}
-        onSelect={selectFailure}
-      />
-
-      {samples.length === 0 ? (
-        loading ? (
-          <div className="section">
-            <Skeleton variant="card" lines={3} />
-          </div>
-        ) : (
-          <p className="field__hint mt-4">任务已创建，等待第一个样本事件。</p>
-        )
-      ) : (
-        <div className="result-body">
-          <div className="sample-rail">
-            {samples.length > 1 && (
-              <div className="sample-filter">
-                <div className="relative">
-                  <Search
-                    size={13}
-                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 muted"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="search"
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    placeholder="按 idx 搜索样本…"
-                    aria-label="按 idx 搜索样本"
-                    style={{ paddingLeft: "28px", minHeight: "32px", fontSize: "12px" }}
-                  />
-                </div>
-                <div className="sample-filter__pills">
-                  {FILTER_OPTIONS.map((item) => (
-                    <button
-                      key={item.key}
-                      type="button"
-                      className={`filter-pill ${filter === item.key ? "is-active" : ""}`}
-                      onClick={() => setFilter(item.key)}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
+    <main className="console-main">
+      {wide && samples.length > 0 && (
+        <label className="compact-selector">
+          当前样本
+          <select value={selectedKey ?? ""} onChange={(e) => setSelectedKey(e.target.value)}>
+            {samples.map((s) => (
+              <option key={idxKey(s.idx)} value={idxKey(s.idx)}>
+                {idxLabel(s.idx)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <div className={wide ? "bays bays--wide" : "bays"}>
+        <section className="bay input-bay" hidden={wide}>
+          <BayHead n="01" title="检测输入" label="INPUT CONSOLE" />
+          <div className="input-scroll">
+            {samples.length > 0 && (
+              <div className="directory">
+                {samples.length > 1 && (
+                  <div className="sample-filter">
+                    <div className="relative">
+                      <Search
+                        size={13}
+                        className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 muted"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={query}
+                        onChange={(event) => setQuery(event.target.value)}
+                        placeholder="按 idx 搜索样本…"
+                        aria-label="按 idx 搜索样本"
+                        style={{ paddingLeft: "28px", minHeight: "32px", fontSize: "12px" }}
+                      />
+                    </div>
+                    <div className="sample-filter__pills">
+                      {FILTER_OPTIONS.map((item) => (
+                        <button
+                          key={item.key}
+                          type="button"
+                          className={`filter-pill ${filter === item.key ? "is-active" : ""}`}
+                          aria-pressed={filter === item.key}
+                          onClick={() => setFilter(item.key)}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <SampleList
+                  state={state}
+                  samplesOverride={samples.length > 1 ? filteredSamples : undefined}
+                  selectedKey={selectedKey}
+                  onSelect={setSelectedKey}
+                />
               </div>
             )}
-            <SampleList
-              state={state}
-              samplesOverride={samples.length > 1 ? filteredSamples : undefined}
-              selectedKey={selectedKey}
-              onSelect={setSelectedKey}
+            {input}
+          </div>
+        </section>
+        <SampleConsole
+          key={JSON.stringify([state.taskId, selectedKey])}
+          taskId={state.taskId}
+          mode={state.mode}
+          sample={selected}
+          discussion={
+            selected?.prediction != null && <ReportDiscussion chat={chat} idx={selected.idx} />
+          }
+          measurement={selectedKey ? measurementsByKey.get(selectedKey) : undefined}
+          failures={
+            <FailureList
+              failures={state.failures}
+              taskError={state.taskError}
+              onSelect={(f) => setSelectedKey(idxKey(f.idx))}
             />
-          </div>
-
-          <div className="result-detail">
-            {selected === undefined ? (
-              <p className="field__hint">请在左侧选择一个样本。</p>
-            ) : (
-              <>
-              <SampleDetail
-                sample={selected}
-                mode={state.mode}
-                measurement={selectedKey !== null ? measurementsByKey.get(selectedKey) : undefined}
-              />
-              {selected.prediction !== undefined && selected.prediction !== null && (
-                <ReportDiscussion key={JSON.stringify([state.taskId, selected.idx])}
-                  taskId={state.taskId} idx={selected.idx} />
-              )}
-              </>
-            )}
-          </div>
-        </div>
+          }
+        />
+      </div>
+      {state.taskId !== null && (
+        <section className="service-panel">
+          <TaskSummary
+            state={state}
+            loading={loading}
+            loadError={loadError}
+            downloadError={downloadError}
+            onReload={onReload}
+            onDownload={onDownload}
+            onClearDownloadError={onClearDownloadError}
+            telemetryOpen={telemetryOpen}
+            measurements={measurements}
+            measurementsLoading={measurementsLoading}
+            measurementsError={measurementsError}
+            onToggleTelemetry={toggleTelemetry}
+            onRefreshTelemetry={refreshTelemetry}
+          />
+        </section>
       )}
-    </section>
+    </main>
   );
 }

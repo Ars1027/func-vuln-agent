@@ -1,41 +1,134 @@
-import { useState } from "react";
-import { askAboutReport } from "../api/client";
+import { Send, Square, UserRound } from "lucide-react";
+import { useEffect, useRef } from "react";
 
-type Message = {role: "user" | "assistant"; content: string};
+import type { Message, useReportChat } from "../hooks/useReportChat";
+import { idxLabel } from "../state/idx";
+import assistantAvatar from "../assets/report-assistant.jpg";
 
-export function ReportDiscussion({taskId, idx}: {taskId: string; idx: number | string}) {
-  const key = "report-discussion/" + JSON.stringify([taskId, idx]);
-  const [messages, setMessages] = useState<Message[]>(() => {
-    try { return JSON.parse(sessionStorage.getItem(key) ?? "[]"); }
-    catch { return []; }
-  });
-  const [question, setQuestion] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  async function submit() {
-    const text = question.trim();
-    if (!text || busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      const history = messages.slice(-12).map(m => ({...m, content: m.content.slice(0, 8000)}));
-      const {answer} = await askAboutReport(taskId, idx, text, history);
-      const next: Message[] = [...messages, {role: "user", content: text}, {role: "assistant", content: answer}];
-      setMessages(next);
-      setQuestion("");
-      try { sessionStorage.setItem(key, JSON.stringify(next)); } catch { /* Storage may be full. */ }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "问答请求失败");
-    } finally { setBusy(false); }
-  }
-  return <section aria-label="报告问答">
-    <h3>报告问答</h3>
-    {messages.map((m, i) => <p key={i}><strong>{m.role === "user" ? "我" : "审查助手"}</strong> {m.content}</p>)}
-    <form onSubmit={e => {e.preventDefault(); void submit();}}>
-      <textarea aria-label="关于此报告的问题" value={question} maxLength={8000} disabled={busy}
-        onChange={e => setQuestion(e.target.value)} placeholder="哪条证据支持这个判断？" />
-      <button disabled={busy || !question.trim()}>{busy ? "回答中…" : "提问"}</button>
-    </form>
-    {error && <p role="alert">{error}</p>}
-  </section>;
+const clock = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function ChatRow({ message }: { message: Message }) {
+  const user = message.role === "user";
+  const time = message.sentAt && (
+    <time dateTime={message.sentAt}>{clock.format(new Date(message.sentAt))}</time>
+  );
+  return (
+    <div className={user ? "chat-row from-user" : "chat-row"}>
+      {user ? (
+        <span className="chat-avatar user-avatar" aria-hidden="true">
+          <UserRound size={19} />
+        </span>
+      ) : (
+        <img className="chat-avatar" src={assistantAvatar} alt="" />
+      )}
+      <div className="chat-entry">
+        <div className="chat-meta">
+          {user ? (
+            <>
+              {time}
+              {time && " · "}User
+            </>
+          ) : (
+            <>
+              审查助手{time && " · "}
+              {time}
+            </>
+          )}
+        </div>
+        <p className="chat-bubble">{message.content}</p>
+      </div>
+    </div>
+  );
+}
+
+export function ReportDiscussion({
+  chat,
+  idx,
+}: {
+  chat: ReturnType<typeof useReportChat>;
+  idx: string | number;
+}) {
+  const { messages, question, setQuestion, pending, error, submit, cancel } = chat;
+  const transcript = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [messages, pending]);
+
+  return (
+    <section className="discussion" aria-label="chat">
+      <header className="chat-heading">
+        <h3>chat</h3>
+        <span>idx {idxLabel(idx)}</span>
+      </header>
+      <div className="chat-transcript" role="log" aria-label="对话记录" ref={transcript}>
+        {!messages.length && !pending && (
+          <p className="chat-prompt">可就当前报告的判定和证据提问</p>
+        )}
+        {messages.map((m, i) => (
+          <ChatRow key={i} message={m} />
+        ))}
+        {pending && (
+          <>
+            <ChatRow message={pending} />
+            <div className="chat-thinking">
+              <span aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+              正在思考中
+            </div>
+          </>
+        )}
+      </div>
+      <form
+        className="chat-composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <textarea
+          aria-label="关于此报告的问题"
+          placeholder="输入消息…"
+          value={question}
+          rows={1}
+          maxLength={8000}
+          readOnly={!!pending}
+          onChange={(e) => setQuestion(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing &&
+              e.nativeEvent.keyCode !== 229
+            ) {
+              e.preventDefault();
+              void submit();
+            }
+          }}
+        />
+        {pending ? (
+          <button type="button" className="chat-send chat-cancel" onClick={cancel}>
+            <Square size={13} aria-hidden="true" />
+            取消
+          </button>
+        ) : (
+          <button type="submit" className="chat-send" disabled={!question.trim()}>
+            <Send size={15} aria-hidden="true" />
+            发送
+          </button>
+        )}
+      </form>
+      {error && (
+        <p className="chat-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
 }

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, getReports, getTask } from "./client";
+import { ApiError, askAboutReport, getReports, getTask } from "./client";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -59,5 +59,22 @@ describe("响应中的整数 idx", () => {
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).code).toBe("idx_not_representable");
     expect((error as ApiError).message).toContain("failures[0].idx");
+  });
+
+  it("报告问答透传 AbortSignal，已中止请求直接抛出中止原因", async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(init?.signal).toBe(controller.signal);
+      controller.abort(new DOMException("已取消", "AbortError"));
+      throw controller.signal.reason;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const error = await askAboutReport("task-1", 1, "问题", [], controller.signal).catch(
+      (reason: unknown) => reason,
+    );
+
+    expect(error).toBeInstanceOf(DOMException);
+    expect((error as DOMException).name).toBe("AbortError");
   });
 });

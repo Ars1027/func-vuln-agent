@@ -156,7 +156,10 @@ beforeEach(() => {
     resultBody: {},
     resultText: '{"idx":"1","prediction":1}\n',
   };
-  vi.stubGlobal("fetch", vi.fn((input: string) => handleRequest(String(input))));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: string) => handleRequest(String(input))),
+  );
 });
 
 afterEach(() => {
@@ -199,17 +202,50 @@ describe("App 单条检测流程", () => {
     expect(within(evidenceList).getByText("src/copy.c:1-1")).toBeTruthy();
     expect(within(evidenceList).getByText("case_id=synthetic-history-001")).toBeTruthy();
 
-    // 点击条件引用的 evidence_id 后，对应证据展开并显示原文片段
-    expect(document.querySelector("pre.code-block")).toBeNull();
-    fireEvent.click(within(evidenceList).getByRole("button", { name: /^e1/ }));
-    await waitFor(() =>
-      expect(document.querySelector("pre.code-block")?.textContent).toContain("memcpy(dst, src, n)"),
-    );
-
-    // 分析记录包含检索与仓库读取
+    // 默认打开当前快照。切去记录后，从条件引用回到对应源码。
+    expect(document.querySelector("pre.code-block")?.textContent).toContain("memcpy(dst, src, n)");
+    fireEvent.click(screen.getByRole("button", { name: /取证记录/ }));
     const traceList = screen.getByText("分析记录").closest(".section") as HTMLElement;
     expect(within(traceList).getByText("检索历史案例")).toBeTruthy();
     expect(within(traceList).getByText("定位目标函数")).toBeTruthy();
+    const citation = within(document.querySelector(".condition") as HTMLElement).getByRole(
+      "button",
+      { name: "e1" },
+    );
+    fireEvent.click(citation);
+    expect(
+      document.activeElement?.closest("[data-evidence-id]")?.getAttribute("data-evidence-id"),
+    ).toBe("e1");
+    fireEvent.click(screen.getByRole("button", { name: "返回原判定" }));
+    expect(document.activeElement).toBe(citation);
+  });
+
+  it("证据可独立展开和收起，增量更新和引用定位保留其他展开项", async () => {
+    await submitSingleSample();
+    await emit(DEMO_TASK_EVENTS.slice(0, 7));
+    const code = () => screen.getByRole("button", { name: /^e1.*当前快照代码/ });
+    const history = () => screen.getByRole("button", { name: /^e2.*历史案例/ });
+    fireEvent.click(history());
+    await emit(DEMO_TASK_EVENTS.slice(7));
+    expect(code().getAttribute("aria-expanded")).toBe("true");
+    expect(history().getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(code());
+    expect(code().getAttribute("aria-expanded")).toBe("false");
+    expect(history().getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: /取证记录/ }));
+    const citation = within(document.querySelector(".condition") as HTMLElement).getByRole(
+      "button",
+      { name: "e1" },
+    );
+    fireEvent.click(citation);
+    expect(code().getAttribute("aria-expanded")).toBe("true");
+    expect(history().getAttribute("aria-expanded")).toBe("true");
+    expect(
+      screen
+        .getByRole("button", { name: "返回原判定" })
+        .closest("[data-evidence-id]")
+        ?.getAttribute("data-evidence-id"),
+    ).toBe("e1");
   });
 
   it("忽略重放的重复事件与迟到的旧快照", async () => {
@@ -265,9 +301,10 @@ describe("App 失败与导出", () => {
     await submitSingleSample();
     await emit([
       { ...DEMO_TASK_EVENTS[2], seq: 1 },
+      { ...DEMO_TASK_EVENTS[3], seq: 2 },
       {
         task_id: DEMO_TASK_ID,
-        seq: 2,
+        seq: 3,
         timestamp: "2026-01-01T00:00:02Z",
         type: "error",
         payload: { code: "analysis_timeout", message: "分析超时。" },
@@ -275,7 +312,7 @@ describe("App 失败与导出", () => {
       },
       {
         task_id: DEMO_TASK_ID,
-        seq: 3,
+        seq: 4,
         timestamp: "2026-01-01T00:00:03Z",
         type: "task_completed",
         payload: { status: "failed" },
@@ -286,6 +323,7 @@ describe("App 失败与导出", () => {
     const failures = (await screen.findByText("执行失败")).closest(".failures") as HTMLElement;
     expect(within(failures).getByText("分析超时")).toBeTruthy();
     expect(within(failures).getByText("分析超时。")).toBeTruthy();
+    expect(document.querySelector("pre.code-block")?.textContent).toContain("memcpy");
     expect(screen.getAllByText("失败").length).toBeGreaterThan(0);
   });
 

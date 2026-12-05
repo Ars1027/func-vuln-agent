@@ -86,6 +86,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(apiUrl(path), init);
   } catch (error) {
+    if (init?.signal?.aborted) throw error;
     const detail = error instanceof Error ? error.message : "未知网络错误";
     throw new ApiError(0, "network_error", `无法连接检测服务：${detail}`);
   }
@@ -167,10 +168,17 @@ export async function fetchResult(taskId: string): Promise<string> {
 }
 type DiscussionMessage = {role: "user" | "assistant"; content: string};
 
-export function askAboutReport(taskId: string, idx: number | string, question: string, history: DiscussionMessage[]) {
-  return requestJson<{answer: string}>(`/api/tasks/${encodeURIComponent(taskId)}/discussion`, {
+export function askAboutReport(
+  taskId: string,
+  idx: number | string,
+  question: string,
+  history: DiscussionMessage[],
+  signal?: AbortSignal,
+) {
+  return requestJson<{ answer: string }>(`/api/tasks/${encodeURIComponent(taskId)}/discussion`, {
     method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({idx, question, history}),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ idx, question, history }),
+    signal,
   });
 }

@@ -16,9 +16,6 @@ function detectInitialTheme(): Theme {
   } catch {
     // 无痕或受限沙箱下忽略存储异常
   }
-  if (typeof window.matchMedia === "function") {
-    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  }
   return "light";
 }
 

@@ -3,13 +3,11 @@ import { Activity, Check, Copy, Download, Gauge, RefreshCw } from "lucide-react"
 import { MODE_LABELS, type Measurement } from "../api/types";
 import { useChangeFlash } from "../hooks/useChangeFlash";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
-import { useElapsed } from "../hooks/useElapsed";
 import type { DisplayError } from "../lib/errors";
 import { taskProgress, type TaskState } from "../state/store";
 import { ErrorNotice } from "./ErrorNotice";
 import { TelemetryDrawer } from "./TelemetryDrawer";
 import { TaskStatusChip } from "./chips";
-import { ElapsedTime } from "./ui/ElapsedTime";
 import { ProgressBar } from "./ui/ProgressBar";
 
 const CONNECTION_LABELS: Record<TaskState["connection"], string> = {
@@ -25,7 +23,6 @@ const COPY_LABELS = { idle: "复制", copied: "已复制", failed: "复制失败
 interface Props {
   state: TaskState;
   loading: boolean;
-  startedAt: number | null;
   loadError: DisplayError | null;
   downloadError: DisplayError | null;
   onReload: () => void;
@@ -42,7 +39,6 @@ interface Props {
 export function TaskSummary({
   state,
   loading,
-  startedAt,
   loadError,
   downloadError,
   onReload,
@@ -58,7 +54,6 @@ export function TaskSummary({
   const progress = taskProgress(state);
   const downloadDisabled = state.taskId === null;
   const running = state.status === "queued" || state.status === "running";
-  const elapsed = useElapsed(startedAt, running);
   const { state: copyState, copy } = useCopyToClipboard();
 
   // 计数变化时闪一下，让“正在推进”可见。
@@ -140,7 +135,6 @@ export function TaskSummary({
           total={progress.total}
           active={running}
         />
-        <ElapsedTime ms={elapsed} running={running} />
       </div>
 
       <dl className="stats">

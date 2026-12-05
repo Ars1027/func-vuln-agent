@@ -69,9 +69,27 @@ describe("工作台交互增强", () => {
 
     expect(screen.getByText("检测输入")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "宽屏审计" }));
-    expect(screen.queryByText("检测输入")).toBeNull();
+    expect(screen.queryByRole("heading", {name:"检测输入"})).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "展开输入栏" }));
     expect(screen.getByText("检测输入")).toBeTruthy();
+  });
+
+  it("单样本长源码保留全部行号并在滚动时同步行号位移", () => {
+    render(<App />);
+
+    const textarea = screen.getByPlaceholderText(/void copy/) as HTMLTextAreaElement;
+    const longSource = Array.from({ length: 150 }, (_, i) => `int line_${i + 1} = ${i};`).join("\n");
+    fireEvent.change(textarea, { target: { value: longSource } });
+
+    const track = document.querySelector(".code-editor-shell__gutter-track") as HTMLElement;
+    expect(track.textContent?.split("\n").at(-1)).toBe("150");
+
+    Object.defineProperty(textarea, "scrollTop", { value: 240, writable: true });
+    fireEvent.scroll(textarea);
+    expect(track.style.transform).toBe("translateY(-240px)");
+
+    fireEvent.click(screen.getByRole("button", { name: /合成样例·漏洞版/ }));
+    expect(track.style.transform).toBe("translateY(-0px)");
   });
 
   it("支持批量样本筛选以及按需读取 /measurements 实验测量指标", async () => {
@@ -182,9 +200,8 @@ describe("工作台交互增强", () => {
     expect(within(sampleListEl).getAllByRole("button")).toHaveLength(1);
     expect(within(sampleListEl).getByText('"safe-item"')).toBeTruthy();
 
-    // 切回“全部”并展开代码证据，校验源码真实行号 40、41
+    // 切回“全部”并检查默认展开的代码证据，校验源码真实行号 40、41
     fireEvent.click(screen.getByRole("button", { name: "全部" }));
-    fireEvent.click(screen.getByRole("button", { name: /^e1/ }));
     const gutter = document.querySelector(".code-gutter");
     expect(gutter?.textContent).toBe("4041");
 
