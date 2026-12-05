@@ -239,16 +239,27 @@ textarea:focus {
 }
 
 .code-editor-shell__gutter {
+  height: 0;
+  min-height: 100%;
+  overflow: hidden;
   user-select: none;
-  padding: 10px 8px 10px 10px;
+  padding: 0;
   background: var(--code-gutter-bg);
   border-right: 1px solid var(--code-border);
   color: var(--code-gutter);
   font-family: var(--mono);
-  font-size: 12px;
-  line-height: 1.65;
+  font-size: 12.5px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
   text-align: right;
   min-width: 34px;
+}
+
+.code-editor-shell__gutter-track {
+  display: block;
+  padding: 10px 8px 10px 10px;
+  white-space: pre;
+  will-change: transform;
 }
 
 textarea.code-input {
@@ -259,7 +270,9 @@ textarea.code-input {
   box-shadow: none;
   font-family: var(--mono);
   font-size: 12.5px;
-  line-height: 1.65;
+  line-height: 20px;
+  white-space: pre;
+  overflow: auto;
   background: transparent;
   color: var(--code-text);
   resize: vertical;

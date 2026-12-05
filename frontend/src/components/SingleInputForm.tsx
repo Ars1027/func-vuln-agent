@@ -1,5 +1,5 @@
 import { CheckCircle2, FlaskConical, GitCommitHorizontal, Play, ShieldCheck } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { createDetection, createSnapshot } from "../api/client";
 import type { DetectionInput, Mode, TaskView } from "../api/types";
@@ -29,10 +29,16 @@ export function SingleInputForm({ mode, disabled, onPendingChange, onStarted }: 
   const [prepared, setPrepared] = useState<DetectionInput | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const codeRef = useRef<HTMLTextAreaElement>(null);
 
-  const lineNumbers = useMemo(() => {
-    const count = Math.max(5, func.split("\n").length);
-    return Array.from({ length: Math.min(count, 120) }, (_, i) => i + 1);
+  const gutterText = useMemo(() => {
+    let count = 1;
+    for (let i = 0; i < func.length; i += 1) {
+      if (func.charCodeAt(i) === 10) count += 1;
+    }
+    const total = Math.max(5, count);
+    return Array.from({ length: total }, (_, i) => i + 1).join("\n");
   }, [func]);
 
   async function submit(event: React.FormEvent) {
@@ -100,6 +106,10 @@ export function SingleInputForm({ mode, disabled, onPendingChange, onStarted }: 
     setRevision(preset.revision);
     setError(null);
     setPrepared(null);
+    setScrollTop(0);
+    if (codeRef.current) {
+      codeRef.current.scrollTop = 0;
+    }
   }
 
   return (
@@ -135,16 +145,25 @@ export function SingleInputForm({ mode, disabled, onPendingChange, onStarted }: 
         </span>
         <span className="code-editor-shell">
           <span className="code-editor-shell__gutter" aria-hidden="true">
-            {lineNumbers.map((n) => (
-              <div key={n}>{n}</div>
-            ))}
+            <span
+              className="code-editor-shell__gutter-track"
+              style={{ transform: `translateY(-${scrollTop}px)` }}
+            >
+              {gutterText}
+            </span>
           </span>
           <textarea
+            ref={codeRef}
             className="code-input"
             rows={5}
+            wrap="off"
             spellCheck={false}
             value={func}
-            onChange={(event) => setFunc(event.target.value)}
+            onChange={(event) => {
+              setFunc(event.target.value);
+              setScrollTop(event.currentTarget.scrollTop);
+            }}
+            onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
             placeholder="void copy(char *dst, const char *src, size_t n) { memcpy(dst, src, n); }"
           />
         </span>

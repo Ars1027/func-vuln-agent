@@ -1,4 +1,4 @@
-import { Send, UserRound } from "lucide-react";
+import { Send, Square, UserRound } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import type { Message, useReportChat } from "../hooks/useReportChat";
@@ -52,7 +52,7 @@ export function ReportDiscussion({
   chat: ReturnType<typeof useReportChat>;
   idx: string | number;
 }) {
-  const { messages, question, setQuestion, pending, error, submit } = chat;
+  const { messages, question, setQuestion, pending, error, submit, cancel } = chat;
   const transcript = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
@@ -112,10 +112,17 @@ export function ReportDiscussion({
             }
           }}
         />
-        <button type="submit" className="chat-send" disabled={!!pending || !question.trim()}>
-          <Send size={15} aria-hidden="true" />
-          发送
-        </button>
+        {pending ? (
+          <button type="button" className="chat-send chat-cancel" onClick={cancel}>
+            <Square size={13} aria-hidden="true" />
+            取消
+          </button>
+        ) : (
+          <button type="submit" className="chat-send" disabled={!question.trim()}>
+            <Send size={15} aria-hidden="true" />
+            发送
+          </button>
+        )}
       </form>
       {error && (
         <p className="chat-error" role="alert">

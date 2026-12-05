@@ -378,14 +378,10 @@ textarea:focus-visible {
 .input-fields textarea.code-input {
   min-height: 82px;
   height: 90px;
+  max-height: 220px;
 }
 .input-fields .code-editor-shell {
   grid-template-columns: auto minmax(0, 1fr);
-  max-height: 220px;
-}
-.input-fields .code-editor-shell__gutter {
-  max-height: 90px;
-  overflow: hidden;
 }
 .input-fields .button-row {
   flex-wrap: wrap;
@@ -756,6 +752,15 @@ textarea:focus-visible {
 .chat-send:disabled {
   opacity: 0.55;
   cursor: default;
+}
+.chat-send.chat-cancel {
+  background: var(--surface);
+  color: var(--text);
+}
+.chat-send.chat-cancel:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  border-color: var(--danger-border);
 }
 .chat-error {
   padding: 4px 8px;

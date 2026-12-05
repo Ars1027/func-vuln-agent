@@ -74,6 +74,24 @@ describe("工作台交互增强", () => {
     expect(screen.getByText("检测输入")).toBeTruthy();
   });
 
+  it("单样本长源码保留全部行号并在滚动时同步行号位移", () => {
+    render(<App />);
+
+    const textarea = screen.getByPlaceholderText(/void copy/) as HTMLTextAreaElement;
+    const longSource = Array.from({ length: 150 }, (_, i) => `int line_${i + 1} = ${i};`).join("\n");
+    fireEvent.change(textarea, { target: { value: longSource } });
+
+    const track = document.querySelector(".code-editor-shell__gutter-track") as HTMLElement;
+    expect(track.textContent?.split("\n").at(-1)).toBe("150");
+
+    Object.defineProperty(textarea, "scrollTop", { value: 240, writable: true });
+    fireEvent.scroll(textarea);
+    expect(track.style.transform).toBe("translateY(-240px)");
+
+    fireEvent.click(screen.getByRole("button", { name: /合成样例·漏洞版/ }));
+    expect(track.style.transform).toBe("translateY(-0px)");
+  });
+
   it("支持批量样本筛选以及按需读取 /measurements 实验测量指标", async () => {
     const view: TaskView = {
       task_id: "task-studio",
