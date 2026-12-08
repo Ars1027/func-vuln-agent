@@ -1,6 +1,6 @@
 # 后端接口检查点与本地联调
 
-这是 #1 的 M1 接口检查点及 #5 的阶段性交付。课程数据尚未取得；合成样例只验证程序行为，不代表漏洞检测效果。#1 保持开启，待数据核对和 M3 真实集成验收；#5 待接入实际 RAG、版本准备、仓库工具及课程导出模块。
+这是 #1 的 M1 接口检查点及 #5 的阶段性交付。#2 已接入课程历史训练集的本地检索，使用方法见 [RAG 模块说明](../backend/app/rag/README.md)。合成样例只验证程序行为，不代表漏洞检测效果。#1 保持开启，待 M3 真实集成验收；课程导出和完整检测效果仍需相应模块联调。
 
 ## 安装与运行
 
@@ -45,7 +45,7 @@ uv run uvicorn app.main:build_app --factory --app-dir backend --host 127.0.0.1 -
 | 史鹏飞 #7 | `ResultExporter.export(input_ids, reports)` | 输出仅有 `idx/prediction` 的完整有序 JSONL；保留标识类型 |
 | 周德铭 #6 | HTTP、SSE、`ReportsSnapshot` | 初始快照加 seq 续接，样本内 ID 更新，不合并整数和字符串 idx |
 
-#3/#4 的默认适配器位于 `backend/app/repository/`，模块说明、快照布局、错误码与验证记录见该目录 [README](../backend/app/repository/README.md)；`app.main` 已接入准备层与仓库工具，检索和导出仍由缺失适配器返回 `dependency_unavailable`。
+#3/#4 的默认适配器位于 `backend/app/repository/`，模块说明、快照布局、错误码与验证记录见该目录 [README](../backend/app/repository/README.md)；`app.main` 已接入准备层、仓库工具与 `HybridRetriever`，导出仍由缺失适配器返回 `dependency_unavailable`。
 
 `POST /api/snapshots` 的请求为 `{idx, func, commit_url, revision}`，`revision` 必填，响应为可直接提交检测的 `{idx, func, snapshot_ref}`。单条检测增加可选 `mode`；批量表单字段名为 `file` 和 `mode`。课程 JSONL 暂只接受已确认的四字段，拿到数据后由 #1 核对扩展字段，而不是将未审查的字段传给模型。
 
@@ -101,3 +101,11 @@ uv run pytest -q
 ### Web 报告问答与模型配置
 
 后端环境配置 `DEEPSEEK_API_KEY`（或 `OPENAI_BASE_URL` + `OPENAI_API_KEY`），可通过 `FVA_CHAT_MODEL` 指定问答模型，默认请求 `deepseek-v4-flash`（设置 `FVA_MODEL` 时默认跟随检测模型；MiMo 系列自动关闭思考模式以兼容多轮函数调用）。在新版界面选择已有最终判定的样本即可提问；后端按任务与样本标识读取已完成报告，向模型发送报告、当前问题和最近六轮对话。对话保存在当前浏览器标签页的会话存储，按任务与样本隔离。
+
+## 本地向量检索配置
+
+RAG 使用本地 BGE 向量召回与 BM25 重排。运行环境需安装项目依赖及 `requirements-rag.txt`，通过 `FVA_RAG_INDEX`、`FVA_RAG_VECTORS`、`FVA_RAG_MODEL` 分别指定案例索引、向量目录和本地模型目录。
+
+服务启动时校验索引及模型，自动记录数据和检索版本。若指定 `FVA_INDEX_VERSION`，使用 `search --explain` 返回的 `index_version`。
+
+离线条件提取使用 `FVA_CONDITION_MODEL`，未设置时复用 `FVA_MODEL`。安装、建库与检索见 [RAG 说明](../backend/app/rag/README.md)，条件提取与复核见 [条件提取说明](../backend/app/rag/CONDITIONS.md)。

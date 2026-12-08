@@ -79,6 +79,12 @@ def test_manual_snapshot_and_single_detection(tmp_path):
 
 
 def test_real_factory_never_silently_uses_demo(tmp_path, monkeypatch):
+    from app.integrations import UnavailableAdapters
+
+    # Isolate model/repository checks from RAG asset loading (tested in test_rag_hybrid).
+    monkeypatch.setattr(
+        "app.main.configured_retriever", lambda config: (UnavailableAdapters(), config)
+    )
     monkeypatch.setenv("FVA_DB_PATH", str(tmp_path / "real.db"))
     monkeypatch.setenv("FVA_STORAGE_DIR", str(tmp_path / "storage"))
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)

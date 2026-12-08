@@ -1,0 +1,3 @@
+# Local BGE retrieval dependencies; validated in a separate Python 3.12 environment.
+sentence-transformers==6.3.0
+numpy>=1.26,<3

@@ -1,0 +1,1 @@
+{"case_id": "history-1", "source": "synthetic:1", "content": "Before: memcpy(dst, src, len); After: if (len > capacity) return;", "trigger_conditions": [{"statement": "复制路径需要检查长度与容量的关系", "source": "synthetic:1", "excerpt": "memcpy(dst, src, len)"}], "safety_conditions": [{"statement": "超过容量时在复制前返回", "source": "synthetic:1", "excerpt": "if (len > capacity) return;"}]}
