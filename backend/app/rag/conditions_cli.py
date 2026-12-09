@@ -28,6 +28,11 @@ def add_condition_commands(commands):
     extract = commands.add_parser("extract-conditions", help="调用已配置模型生成待复核候选")
     extract.add_argument("directory")
     extract.add_argument("--retry-failed", action="store_true")
+    extract.add_argument(
+        "--retry-interrupted",
+        action="store_true",
+        help="确认可能重复计费后，重新发送结果未知的请求",
+    )
     extract.add_argument("--attempts", type=int, default=2)
     extract.add_argument("--max-chars", type=int, default=60000)
     status = commands.add_parser("condition-status", help="统计进度并生成可阅读的复核材料")
@@ -55,6 +60,7 @@ def run_condition_command(args):
                 client,
                 client.config,
                 retry_failed=args.retry_failed,
+                retry_interrupted=args.retry_interrupted,
                 max_attempts=args.attempts,
                 max_chars=args.max_chars,
             )

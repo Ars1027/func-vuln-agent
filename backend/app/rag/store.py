@@ -33,7 +33,12 @@ def validate_cases(cases: list[HistoricalCase]) -> None:
             raise IntegrationError("historical_case_conflict", "历史案例 ID 重复，请检查数据。")
         seen.add(case.case_id)
         for condition in case.trigger_conditions + case.safety_conditions:
-            if condition.source != case.source or condition.excerpt not in case.content:
+            if (
+                not condition.statement.strip()
+                or not condition.excerpt.strip()
+                or condition.source != case.source
+                or condition.excerpt not in case.content
+            ):
                 raise IntegrationError(
                     "rag_invalid_condition", "条件来源须与案例一致，原文片段须存在于案例正文。"
                 )
@@ -79,8 +84,10 @@ def build_index(
             cases=cases,
         )
         output = Path(destination)
+        if output.exists():
+            raise IntegrationError("rag_index_exists", "案例索引已存在，请使用新版本路径。")
         output.parent.mkdir(parents=True, exist_ok=True)
-        # Failed imports do not overwrite a previously valid index.
+        # Publish without replacing an existing index, including concurrent builds.
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -88,7 +95,7 @@ def build_index(
             ) as handle:
                 temporary = Path(handle.name)
                 handle.write(index.model_dump_json(indent=2))
-            os.replace(temporary, output)
+            os.link(temporary, output)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)

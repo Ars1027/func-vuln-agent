@@ -9,6 +9,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from app.rag.annotations import validate_annotations
 from app.rag.store import build_index, validate_cases
 from app.schemas.models import HistoricalCase, HistoricalCondition
 from app.schemas.ports import IntegrationError
@@ -21,8 +22,12 @@ def fingerprint(value: object) -> str:
 
 
 def read_rows(path: Path) -> list[tuple[int, dict]]:
+    return parse_rows(path.read_bytes())
+
+
+def parse_rows(raw: bytes) -> list[tuple[int, dict]]:
     rows = []
-    for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+    for number, line in enumerate(raw.decode("utf-8-sig").splitlines(), 1):
         if not line.strip():
             continue
         value = json.loads(line)
@@ -85,31 +90,14 @@ def convert_row(row: dict, source: str) -> HistoricalCase:
 def add_annotations(case: HistoricalCase, row: dict, annotation: dict) -> None:
     if set(annotation) - {"case_id", "trigger_conditions", "safety_conditions"}:
         raise ValueError("标注包含未知字段")
-    for name in ("trigger_conditions", "safety_conditions"):
-        conditions = annotation.get(name, [])
-        if not isinstance(conditions, list):
-            raise ValueError("条件须为列表")
+    groups = validate_annotations(
+        row, annotation.get("trigger_conditions", []), annotation.get("safety_conditions", [])
+    )
+    for name, conditions in zip(("trigger_conditions", "safety_conditions"), groups, strict=True):
         for condition in conditions:
-            if not isinstance(condition, dict) or set(condition) != {
-                "statement",
-                "field",
-                "excerpt",
-            }:
-                raise ValueError("标注须包含 statement、field、excerpt")
-            field = condition["field"]
-            excerpt = condition["excerpt"]
-            if field not in {"func", "cve_desc", "commit_message"}:
-                raise ValueError("条件只能引用函数、漏洞描述或修复说明")
-            if (
-                not isinstance(excerpt, str)
-                or not excerpt.strip()
-                or not isinstance(row.get(field), str)
-                or excerpt not in row[field]
-            ):
-                raise ValueError("条件引用必须逐字存在于指定原始字段")
             getattr(case, name).append(
                 HistoricalCondition(
-                    statement=condition["statement"], source=case.source, excerpt=excerpt
+                    statement=condition.statement, source=case.source, excerpt=condition.excerpt
                 )
             )
 
@@ -141,8 +129,9 @@ def prepare_history(
         raw = path.read_bytes()
         data_version = hashlib.sha256(raw).hexdigest()
         blocked = set()
-        if exclude:
-            for _, row in read_rows(Path(exclude)):
+        excluded_raw = Path(exclude).read_bytes() if exclude else None
+        if excluded_raw is not None:
+            for _, row in parse_rows(excluded_raw):
                 keys = exclusion_keys(row)
                 if not keys:
                     raise ValueError("排除集记录缺少可用的函数或提交标识")
@@ -161,7 +150,7 @@ def prepare_history(
         used_annotations = set()
         cases = []
         provenance = []
-        for number, row in read_rows(path):
+        for number, row in parse_rows(raw):
             counts["input_records"] += 1
             case = convert_row(row, f"course_history:{path.name}:sha256:{data_version}:L{number}")
             idx = fingerprint(row.get("idx"))
@@ -202,8 +191,8 @@ def prepare_history(
             "counts": dict(counts),
             "missing_fields": dict(missing),
             "exclusion_checked": exclude is not None,
-            "exclusion_sha256": hashlib.sha256(Path(exclude).read_bytes()).hexdigest()
-            if exclude
+            "exclusion_sha256": hashlib.sha256(excluded_raw).hexdigest()
+            if excluded_raw is not None
             else None,
             "pairing": "Independent records; no automatic pairing",
             "condition_policy": "Supplied annotations only; semantics require member review",

@@ -109,3 +109,21 @@ def test_empty_conditions_and_bm25_scores(tmp_path):
     scores = store._bm25_scores({"memcpy"}, loaded)
     assert scores[0] == scores[1] and scores[0] > 0
     assert store._bm25_scores({"unrelated_symbol"}, loaded) == [0, 0]
+
+
+def test_valid_build_cannot_replace_existing_index(tmp_path):
+    source, index, _ = prepare(tmp_path)
+    original = index.read_bytes()
+    with pytest.raises(IntegrationError) as caught:
+        build_index(source, index, dataset_kind="synthetic", data_version="v2")
+    assert caught.value.code == "rag_index_exists"
+    assert index.read_bytes() == original
+
+
+@pytest.mark.parametrize("field", ["statement", "excerpt"])
+def test_blank_condition_rejected_by_case_import(tmp_path, field):
+    row = record()
+    row["trigger_conditions"][0][field] = " "
+    with pytest.raises(IntegrationError) as caught:
+        prepare(tmp_path, [row])
+    assert caught.value.code == "rag_invalid_condition"

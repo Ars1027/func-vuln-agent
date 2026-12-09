@@ -165,3 +165,56 @@ def test_reranking_reuses_corpus_statistics(tmp_path, monkeypatch):
     second = retriever._bm25_scores({"memcpy"}, index)
     assert first == second
     assert calls == []
+
+
+@pytest.mark.parametrize("change", ["safety_description", "blank", "long", "duplicate", "count"])
+def test_annotation_import_enforces_proposal_evidence_rules(tmp_path, change):
+    from app.rag.prepare import fingerprint
+
+    row = historical()
+    row["cve_desc"] = "Overflow in copy."
+    condition = {"statement": "Bound is missing", "field": "cve_desc", "excerpt": "Overflow"}
+    annotation = {"case_id": "course-" + fingerprint(row), "trigger_conditions": [condition]}
+    if change == "safety_description":
+        annotation = {"case_id": annotation["case_id"], "safety_conditions": [condition]}
+    elif change == "blank":
+        condition["statement"] = " \t"
+    elif change == "long":
+        condition["statement"] = "x" * 2001
+    elif change == "duplicate":
+        annotation["trigger_conditions"].append(dict(condition))
+    else:
+        annotation["trigger_conditions"] = [dict(condition, statement=str(i)) for i in range(7)]
+    source = write_rows(tmp_path / "raw.jsonl", [row])
+    annotations = write_rows(tmp_path / "annotations.jsonl", [annotation])
+    output = tmp_path / "out"
+    with pytest.raises(IntegrationError):
+        prepare_history(source, output, course_history=True, annotations=annotations)
+    assert not output.exists()
+
+
+def test_history_versions_and_exclusions_use_one_byte_snapshot(tmp_path, monkeypatch):
+    import hashlib
+    from pathlib import Path
+
+    excluded_row = historical(2, func="void other() { return; }")
+    source = write_rows(tmp_path / "raw.jsonl", [historical(), excluded_row])
+    exclude = write_rows(tmp_path / "exclude.jsonl", [{"func": excluded_row["func"]}])
+    original = {source: source.read_bytes(), exclude: exclude.read_bytes()}
+    calls = {source: 0, exclude: 0}
+    read = Path.read_bytes
+
+    def changing_read(path):
+        content = read(path)
+        if path in original:
+            calls[path] += 1
+            path.write_text("{}", encoding="utf-8")
+        return content
+
+    monkeypatch.setattr(Path, "read_bytes", changing_read)
+    result = prepare_history(source, tmp_path / "out", course_history=True, exclude=exclude)
+    assert calls == {source: 1, exclude: 1}
+    assert result["data_version"] == hashlib.sha256(original[source]).hexdigest()
+    assert result["exclusion_sha256"] == hashlib.sha256(original[exclude]).hexdigest()
+    assert result["counts"]["output_records"] == 1
+    assert result["counts"]["excluded_overlap"] == 1

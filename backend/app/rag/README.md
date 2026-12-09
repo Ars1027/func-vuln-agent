@@ -28,6 +28,16 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 历史训练集放在 `data/course/knowledge.jsonl`；待测集只用于重叠排除，
 不进入索引。以下路径均为本地示例，不随仓库分发。
 
+历史知识库与待测输入的规则不同，见[课程要求](../../../docs/course-requirements.md#历史知识与待测样本隔离)。
+课程历史记录允许保留漏洞/修复版本及描述；正文中的 `Historical version` 来自训练记录的
+`target` 标注，不是当前待测样本的标签，也不表示已经通过仓库版本核验。
+待测样本的标签、另一版本和修复说明仍不能进入检测上下文；正式建库须完成待测重叠排除。
+
+`prepare` 原样保留课程文件的 `func`，不会根据 `commit_url` 下载仓库、替换函数或证明
+函数与该提交/父提交一致。待测样本的指定版本获取与函数一致性检查由仓库准备模块负责。
+若历史资料存在函数与标注或提交不一致的具体记录，应保留来源、人工核对并在澄清前排除该记录，
+不能仅凭版本标签认定某个保护条件成立。
+
 ```powershell
 & .\work\bge-venv\Scripts\python.exe -m app.rag prepare data/course/knowledge.jsonl storage/rag/history-v2 --course-history --exclude data/course/test-exclusion.jsonl
 ```
@@ -46,7 +56,8 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 - 未提供排除文件时审计报告记录未检查；`--course-history` 是调用者的来源确认，
   文件格式本身不能证明训练/测试归属。
 
-已有整理好的五字段案例 JSONL 也可以用 `build` 导入：
+已有整理好的五字段案例 JSONL 也可以用 `build` 导入。输出文件必须尚不存在，
+程序拒绝覆盖已有索引；发布要求本地文件系统支持硬链接（例如 NTFS）：
 
 ```powershell
 & .\work\bge-venv\Scripts\python.exe -m app.rag build data/history-reviewed.jsonl storage/rag/index.json --dataset-kind course_history --data-version course-history-v1
@@ -69,8 +80,10 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 {"case_id":"course-<原始记录摘要>","trigger_conditions":[{"statement":"有依据的条件总结","field":"cve_desc","excerpt":"该字段中的逐字原文"}],"safety_conditions":[]}
 ```
 
-field 只允许 `func`、`cve_desc`、`commit_message`。程序核对 case_id 和原始字段，
-自动填入 source；未知 ID、重复标注、伪造摘录或额外字段使准备失败。
+field 只允许 `func`、`cve_desc`、`commit_message`；安全条件仅允许
+`func`、`commit_message`。导入与模型候选共用证据校验：每类最多 6 条，
+statement 最长 2000 字符、excerpt 最长 12000 字符，拒绝空白、重复和非原文摘录。
+程序核对 case_id 和原始字段，自动填入 source；未知 ID 或额外字段使准备失败。
 原文存在不代表总结语义正确，历史条件也不能代替当前快照证据。
 更新标注会改变案例索引版本，须同步生成匹配的向量版本。
 
@@ -96,6 +109,9 @@ field 只允许 `func`、`cve_desc`、`commit_message`。程序核对 case_id �
 余弦分数不是漏洞概率，不与 BM25 分数直接相加。
 `--min-similarity` 只保留余弦分数严格大于阈值的案例；默认 0 未经过相关性校准，
 无关查询仍可能有结果。空查询或无合格候选返回空列表。
+非空查询即使没有可识别的 BM25 词项，也继续向量召回；此时 BM25 分数均为 0，
+按余弦分数、case_id 排序。该修复将检索算法版本更新为 v2；既有向量文件可继续加载，
+但固定 `FVA_INDEX_VERSION` 的部署须重新核对 `search --explain` 输出。
 同一 CVE 的不同记录独立保留，尚未实现 CVE 多样性配额。
 
 ## 后端装配
@@ -120,7 +136,13 @@ Remove-Item Env:FVA_INDEX_VERSION -ErrorAction SilentlyContinue
 `FVA_DATA_VERSION` 若设置须匹配数据摘要；`FVA_INDEX_VERSION` 须为 `search --explain`
 输出的检索版本，不能填案例 JSON 的源索引版本。未指定时自动写入实际版本。
 模型文件、源案例、分块配置或嵌入运行库版本变化后须重建向量索引。
-同一进程不热更新索引，更新后重启服务；返回独立对象，调用方修改不影响后续查询。
+更新时在新目录完成案例准备与向量构建，用 `search --explain` 验证匹配后，停止服务，
+同时切换案例和向量路径再启动。保留旧版本以便回退，不在运行中的索引路径上覆盖文件。
+同一进程不热更新索引；返回独立对象，调用方修改不影响后续查询。
+每个检索器最多执行 1 个异步检索任务、等待 4 个，超额返回 `rag_search_busy`。
+等待中的任务取消后不会进入模型计算；正在计算的任务取消后仍占用执行名额，
+在加载、编码或向量扫描的阶段边界检查取消信号，退出后释放名额。
+当前底层模型计算不能强制中断，单次编码或矩阵运算可能持续至该步骤结束。
 摘要用于检测内容变化，不提供来源认证。
 
 Agent 对话模型配置见 [后端说明](../../../docs/backend.md)，与嵌入模型独立。

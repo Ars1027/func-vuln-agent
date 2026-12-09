@@ -22,7 +22,7 @@ def main() -> None:
     prepare.add_argument("--limit", type=int, help="小规模演示的最大记录数")
     build = commands.add_parser("build")
     build.add_argument("source")
-    build.add_argument("destination")
+    build.add_argument("destination", help="尚不存在的新版本索引路径")
     build.add_argument("--dataset-kind", choices=["course_history", "synthetic"], required=True)
     build.add_argument("--data-version", required=True)
     vectors = commands.add_parser("build-vectors", help="使用本地 BGE 建立持久化向量索引")
@@ -99,8 +99,13 @@ def main() -> None:
         print(
             output if isinstance(output, str) else json.dumps(output, ensure_ascii=False, indent=2)
         )
-        if args.command == "extract-conditions" and output.get("failed", 0):
-            parser.exit(1, "rag_condition_partial_failure: 部分案例失败，详情见任务目录。\n")
+        if args.command == "extract-conditions":
+            if output.get("in_progress", 0):
+                parser.exit(
+                    1, "rag_condition_interrupted: 存在结果未知的调用，请先核对再显式重试。\n"
+                )
+            if output.get("failed", 0):
+                parser.exit(1, "rag_condition_partial_failure: 部分案例失败，详情见任务目录。\n")
     except IntegrationError as exc:
         parser.exit(1, f"{exc.code}: {exc.message}\n")
     except ImportError:

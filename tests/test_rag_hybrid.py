@@ -105,6 +105,7 @@ def test_version_changes_fail(tmp_path, change):
     elif change == "data":
         source = tmp_path / "new.jsonl"
         source.write_text(json.dumps(dict(case_id="0", source="synthetic:0", content="new")))
+        index = tmp_path / "index-v2.json"
         build_index(source, index, dataset_kind="synthetic", data_version="v2")
     else:
         kwargs = {"recall_k": 5, "index_version": old_version}
@@ -229,6 +230,7 @@ def test_backend_uses_vector_recall_and_records_version(tmp_path, monkeypatch):
 
     index, bundle, encoder = prepare(tmp_path)
     # Backend requires course data; build the same deterministic fixture as course history.
+    index = tmp_path / "course-index.json"
     build_index(tmp_path / "cases.jsonl", index, dataset_kind="course_history", data_version="v1")
     bundle = tmp_path / "course-vectors"
     build_vectors(CaseStore(index), bundle, encoder)
@@ -297,6 +299,7 @@ def test_real_factory_loads_vector_retriever(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     index, _, encoder = prepare(tmp_path)
+    index = tmp_path / "course-index.json"
     build_index(tmp_path / "cases.jsonl", index, dataset_kind="course_history", data_version="v1")
     bundle = tmp_path / "course-vectors"
     build_vectors(CaseStore(index), bundle, encoder)
@@ -315,5 +318,123 @@ def test_real_factory_loads_vector_retriever(tmp_path, monkeypatch):
         "FVA_STORAGE_DIR": tmp_path / "storage",
     }.items():
         monkeypatch.setenv(key, str(value))
+    from app import main
+    from test_agent import FakeRepository, ScriptModel, call, sample
+
+    model = ScriptModel(
+        [
+            call("search_cases", {"query": "needle", "limit": 1}),
+            call("finish", {"prediction": 0, "reason": "Fixture checks retrieval wiring only"}),
+        ]
+    )
+    monkeypatch.setattr(main, "configured_model", lambda config: model)
+    monkeypatch.setattr(main, "RepositoryAdapters", lambda *a, **kw: FakeRepository())
+    real_create_app = main.create_app
+    captured = []
+
+    def capture(services, *args, **kwargs):
+        captured.append(services)
+        return real_create_app(services, *args, **kwargs)
+
+    monkeypatch.setattr(main, "create_app", capture)
+    events = []
+
+    async def emit(kind, payload):
+        events.append((kind, payload))
+
     with TestClient(build_app()) as client:
         assert client.get("/docs").status_code == 200
+        report, _ = client.portal.call(captured[0].runner.run, sample(), "rag_context", emit)
+    historical = [e for e in report.evidence if e.kind == "historical"]
+    assert len(historical) == 1
+    assert historical[0].case_id == "1"
+    assert historical[0].content == "second needle"
+    assert historical[0].source == "synthetic:1"
+    assert any(kind == "retrieval" for kind, _ in events)
+    assert "second needle" in str(model.seen[-1])
+
+
+@pytest.mark.parametrize("query", ["переполнение", "تجاوز", "中文查询"])
+def test_vector_recall_does_not_require_bm25_tokens(tmp_path, query):
+    index, bundle, encoder = prepare(tmp_path)
+    encoder.calls.clear()
+    result = reader(index, bundle, encoder).inspect(query, 2)
+    assert [row["case"]["case_id"] for row in result["results"]] == ["0", "1"]
+    assert encoder.calls and all(row["bm25"] == 0 for row in result["results"])
+
+
+async def test_cancelled_search_keeps_capacity_and_drops_waiting_work(tmp_path, monkeypatch):
+    from threading import Event
+
+    index, bundle, encoder = prepare(tmp_path)
+    retriever = reader(index, bundle, encoder)
+    started, release, finished = Event(), Event(), Event()
+    encode = encoder.encode
+    calls = []
+
+    def blocking_encode(texts, **kwargs):
+        calls.append(texts)
+        started.set()
+        if not release.wait(5):
+            raise RuntimeError("test worker was not released")
+        return encode(texts, **kwargs)
+
+    monkeypatch.setattr(encoder, "encode", blocking_encode)
+    real_inspect = retriever.inspect
+
+    def track(*args, **kwargs):
+        try:
+            return real_inspect(*args, **kwargs)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(retriever, "inspect", track)
+    tasks = [asyncio.create_task(retriever.search_cases("needle", 2))]
+    try:
+        async with asyncio.timeout(3):
+            while not started.is_set():
+                await asyncio.sleep(0.01)
+        tasks[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks[0]
+        assert retriever._search_slot.locked()
+        tasks.extend(asyncio.create_task(retriever.search_cases("needle", 2)) for _ in range(4))
+        await asyncio.sleep(0.05)
+        with pytest.raises(IntegrationError) as error:
+            await retriever.search_cases("needle", 2)
+        assert error.value.code == "rag_search_busy"
+        assert len(calls) == 1
+        for task in tasks[1:]:
+            task.cancel()
+        await asyncio.gather(*tasks[1:], return_exceptions=True)
+        release.set()
+        async with asyncio.timeout(3):
+            while not finished.is_set():
+                await asyncio.sleep(0.01)
+        assert len(calls) == 1
+        assert [case.case_id for case in await retriever.search_cases("needle", 2)] == ["1", "0"]
+    finally:
+        release.set()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def test_failed_new_vector_build_keeps_active_bundle_usable(tmp_path):
+    index, bundle, encoder = prepare(tmp_path)
+    previous = reader(index, bundle, encoder).describe()
+    staged = tmp_path / "new-version"
+    staged.mkdir()
+    source = staged / "cases.jsonl"
+    source.write_text(json.dumps(dict(case_id="new", source="synthetic:new", content="new")))
+    new_index = staged / "index.json"
+    build_index(source, new_index, dataset_kind="synthetic", data_version="v2")
+    broken_encoder = FakeEncoder()
+    broken_encoder.encode = lambda *a, **k: np.array([[np.nan, 0]], dtype=np.float32)
+    with pytest.raises(IntegrationError):
+        build_vectors(
+            CaseStore(new_index, allow_synthetic=True), staged / "vectors", broken_encoder
+        )
+    active = reader(index, bundle, FakeEncoder())
+    assert active.describe() == previous
+    assert active.inspect("needle")["results"][0]["case"]["case_id"] == "1"

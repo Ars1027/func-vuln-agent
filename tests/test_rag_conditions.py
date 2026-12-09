@@ -332,3 +332,222 @@ def test_condition_model_falls_back_to_group_model(monkeypatch):
     monkeypatch.setattr("langchain_openai.ChatOpenAI", lambda **kwargs: calls.append(kwargs))
     client = ConfiguredConditionModel()
     assert client.config["model"] == calls[0]["model"] == "group-model"
+
+
+def test_condition_preparation_reads_source_once(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    source, prepared, _ = setup_batch(tmp_path)
+    read, calls = Path.read_bytes, []
+
+    def changing_read(path):
+        content = read(path)
+        if path == source:
+            calls.append(path)
+            path.write_text(json.dumps(raw(99)), encoding="utf-8")
+        return content
+
+    monkeypatch.setattr(Path, "read_bytes", changing_read)
+    batch = tmp_path / "another-batch"
+    prepare_conditions(source, prepared / "index.json", batch)
+    assert calls == [source]
+    assert len(load_jobs(batch)[1]) == 2
+
+
+def test_partial_import_resumes_without_overwriting_completed_rows(tmp_path, monkeypatch):
+    from app.rag import conditions
+
+    _, _, batch = setup_batch(tmp_path)
+    jobs = load_jobs(batch)[1]
+    source = tmp_path / "drafts.jsonl"
+    rows = [{"case_id": job["case_id"], "proposal": proposal()} for job in jobs]
+    source.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+    real_save = conditions.save_result
+    calls = []
+
+    def fail_second(*args, **kwargs):
+        calls.append(args[1]["case_id"])
+        if len(calls) == 2:
+            raise OSError("disk unavailable")
+        return real_save(*args, **kwargs)
+
+    monkeypatch.setattr(conditions, "save_result", fail_second)
+    with pytest.raises(OSError):
+        import_condition_responses(batch, source, producer="test")
+    saved = conditions.checkpoint_path(batch, jobs[0]).read_bytes()
+    monkeypatch.setattr(conditions, "save_result", real_save)
+    assert import_condition_responses(batch, source, producer="test")["needs_review"] == 2
+    assert conditions.checkpoint_path(batch, jobs[0]).read_bytes() == saved
+    assert import_condition_responses(batch, source, producer="test")["needs_review"] == 2
+    with pytest.raises(IntegrationError):
+        import_condition_responses(batch, source, producer="other-producer")
+    rows[0]["proposal"]["trigger_conditions"][0]["statement"] = "Different statement"
+    source.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+    with pytest.raises(IntegrationError):
+        import_condition_responses(batch, source, producer="test")
+    assert conditions.checkpoint_path(batch, jobs[0]).read_bytes() == saved
+
+
+@pytest.mark.parametrize("phase", ["staging", "publishing"])
+def test_export_io_failure_can_be_retried(tmp_path, monkeypatch, phase):
+    import hashlib
+    from pathlib import Path
+
+    from app.rag import conditions
+
+    _, _, batch = setup_batch(tmp_path, limit=1)
+    run_conditions(batch, FakeClient([json.dumps(proposal())]), {"model": "fake"})
+    review = json.loads((batch / "review-template.jsonl").read_text("utf-8"))
+    review.update(decision="accept", reviewer="test")
+    reviews = tmp_path / "reviews.jsonl"
+    reviews.write_text(json.dumps(review), encoding="utf-8")
+    output = tmp_path / "annotations.jsonl"
+    real_write, real_link = Path.write_bytes, conditions.os.link
+
+    def fail_stage(path, data):
+        if path.name == "audit":
+            raise OSError("disk full")
+        return real_write(path, data)
+
+    def fail_publish(source, target):
+        if target == output:
+            raise OSError("publication interrupted")
+        return real_link(source, target)
+
+    with monkeypatch.context() as patch:
+        if phase == "staging":
+            patch.setattr(Path, "write_bytes", fail_stage)
+        else:
+            patch.setattr(conditions.os, "link", fail_publish)
+        with pytest.raises(OSError):
+            export_conditions(batch, reviews, output)
+    assert not output.exists()
+    assert export_conditions(batch, reviews, output)["accepted"] == 1
+    assert json.loads(output.read_text("utf-8"))["case_id"] == review["case_id"]
+    sidecar = json.loads(output.with_name(output.name + ".review.json").read_text("utf-8"))
+    assert sidecar["annotations_sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
+
+
+def test_export_preserves_unrelated_existing_file(tmp_path):
+    from app.rag.conditions import publish_export
+
+    output = tmp_path / "existing.jsonl"
+    output.write_bytes(b"keep me")
+    with pytest.raises(IntegrationError):
+        publish_export(output, b"different", {})
+    assert output.read_bytes() == b"keep me"
+    assert not output.with_name(output.name + ".review.json").exists()
+
+
+@pytest.mark.parametrize("operation", ["run", "import", "export", "status"])
+def test_busy_batch_rejects_all_processing_commands(tmp_path, operation):
+    from app.rag.locking import exclusive_lock
+
+    _, _, batch = setup_batch(tmp_path)
+    client = FakeClient([])
+    operations = {
+        "run": lambda: run_conditions(batch, client, {"model": "fake"}),
+        "import": lambda: import_condition_responses(batch, "missing", producer="test"),
+        "export": lambda: export_conditions(batch, "missing", "missing"),
+        "status": lambda: condition_status(batch),
+    }
+    with exclusive_lock(batch / ".conditions.lock"):
+        with pytest.raises(IntegrationError) as error:
+            operations[operation]()
+    assert error.value.code == "rag_condition_busy"
+    assert not client.calls
+    assert condition_status(batch)["not_started"] == 2
+
+
+def test_process_lock_exclusion_and_release_on_exit(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from app.rag.locking import exclusive_lock
+
+    path = tmp_path / "process.lock"
+    script = (
+        "import os, sys; from app.rag.locking import exclusive_lock; "
+        "lock = exclusive_lock(sys.argv[1]); lock.__enter__(); os._exit(0)"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "backend")}
+    subprocess.run([sys.executable, "-c", script, str(path)], env=env, check=True, timeout=20)
+    with exclusive_lock(path):
+        child = subprocess.run(
+            [sys.executable, "-c", script, str(path)],
+            env=env,
+            capture_output=True,
+            timeout=20,
+        )
+        assert child.returncode != 0 and b"IntegrationError" in child.stderr
+    subprocess.run([sys.executable, "-c", script, str(path)], env=env, check=True, timeout=20)
+
+
+@pytest.mark.parametrize("interruption", ["during_call", "after_response"])
+def test_interrupted_request_requires_explicit_retry(tmp_path, monkeypatch, interruption):
+    from app.rag import conditions
+
+    _, _, batch = setup_batch(tmp_path, limit=1)
+    client = FakeClient([json.dumps(proposal())])
+    real_save = conditions.save_result
+
+    def fail_save(*args, **kwargs):
+        if kwargs.get("proposal") is not None:
+            raise OSError("checkpoint write failed")
+        return real_save(*args, **kwargs)
+
+    def interrupted_call(*args):
+        raise KeyboardInterrupt()
+
+    with monkeypatch.context() as patch:
+        if interruption == "during_call":
+            patch.setattr(client, "generate", interrupted_call)
+            expected = KeyboardInterrupt
+        else:
+            patch.setattr(conditions, "save_result", fail_save)
+            expected = OSError
+        with pytest.raises(expected):
+            run_conditions(batch, client, {"model": "fake"})
+    assert condition_status(batch)["in_progress"] == 1
+    resumed = FakeClient([json.dumps(proposal())])
+    assert run_conditions(batch, resumed, {"model": "fake"})["in_progress"] == 1
+    assert run_conditions(batch, resumed, {"model": "fake"}, retry_failed=True)["in_progress"] == 1
+    assert not resumed.calls
+    assert (
+        run_conditions(batch, resumed, {"model": "fake"}, retry_interrupted=True)["needs_review"]
+        == 1
+    )
+    assert len(resumed.calls) == 1
+    assert load_result(batch, load_jobs(batch)[1][0])["attempts"] == 2
+
+
+def test_cli_reports_interrupted_requests_as_incomplete(monkeypatch, capsys):
+    import sys
+
+    from app.rag import __main__ as cli
+
+    monkeypatch.setattr(sys, "argv", ["rag", "extract-conditions", "unused"])
+    monkeypatch.setattr(cli, "run_condition_command", lambda args: {"in_progress": 1})
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code == 1
+    assert "rag_condition_interrupted" in capsys.readouterr().err
+
+
+def test_cli_passes_explicit_interrupted_retry(monkeypatch):
+    import argparse
+    from types import SimpleNamespace
+
+    from app.rag import conditions_cli as cli
+
+    parser = argparse.ArgumentParser()
+    cli.add_condition_commands(parser.add_subparsers(dest="command"))
+    args = parser.parse_args(["extract-conditions", "batch", "--retry-interrupted"])
+    monkeypatch.setattr(cli, "ConfiguredConditionModel", lambda: SimpleNamespace(config={}))
+    observed = []
+    monkeypatch.setattr(cli, "run_conditions", lambda *a, **kw: observed.append(kw))
+    cli.run_condition_command(args)
+    assert observed[0]["retry_interrupted"] is True
+    assert observed[0]["retry_failed"] is False

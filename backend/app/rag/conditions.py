@@ -7,11 +7,12 @@ import shutil
 import tempfile
 from collections import Counter
 from pathlib import Path
-from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.rag.prepare import convert_row, fingerprint, present, read_rows
+from app.rag.annotations import EvidenceCondition, validate_annotations
+from app.rag.locking import batch_locked, exclusive_lock
+from app.rag.prepare import convert_row, fingerprint, parse_rows, present, read_rows
 from app.rag.store import CaseStore
 from app.schemas.ports import IntegrationError
 
@@ -34,20 +35,6 @@ excerpt 必须逐字复制该字段中的连续非空片段，不能使用省略
 {"trigger_conditions":[{"statement":"...","field":"func","excerpt":"..."}],
 "safety_conditions":[],"insufficiency_reason":""}
 """
-
-
-class EvidenceCondition(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    statement: str = Field(min_length=1, max_length=2000)
-    field: Literal["func", "cve_desc", "commit_message"]
-    excerpt: str = Field(min_length=1, max_length=12000)
-
-    @field_validator("statement", "excerpt")
-    @classmethod
-    def nonblank(cls, value):
-        if not value.strip():
-            raise ValueError("blank condition")
-        return value
 
 
 class Proposal(BaseModel):
@@ -97,12 +84,13 @@ def prepare_conditions(source, index_path, destination, *, limit=20):
             raise ValueError("output exists")
         index = CaseStore(index_path)._load()
         source = Path(source)
-        if hashlib.sha256(source.read_bytes()).hexdigest() != index.data_version:
+        raw = source.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != index.data_version:
             raise ValueError("raw data does not match prepared index")
         by_id = {case.case_id: case for case in index.cases}
         eligible = []
         seen = set()
-        for line, row in read_rows(source):
+        for line, row in parse_rows(raw):
             case_id = "course-" + fingerprint(row)
             if case_id not in by_id or case_id in seen:
                 continue
@@ -207,10 +195,9 @@ def re_case_id(value):
 def validate_proposal(job, value):
     try:
         proposal = Proposal.model_validate(value)
-        for condition in proposal.trigger_conditions + proposal.safety_conditions:
-            original = job["material"].get(condition.field)
-            if not isinstance(original, str) or condition.excerpt not in original:
-                raise ValueError("unsupported excerpt")
+        validate_annotations(
+            job["material"], proposal.trigger_conditions, proposal.safety_conditions
+        )
         return proposal
     except (ValueError, TypeError) as exc:
         raise IntegrationError("rag_condition_invalid", "候选条件格式或原文摘录不合格。") from exc
@@ -232,14 +219,24 @@ def checkpoint_path(directory, job):
     return Path(directory) / "results" / (job["case_id"] + ".json")
 
 
-def save_result(directory, job, config, *, proposal=None, error=None, attempts=0, origin="model"):
+def save_result(
+    directory,
+    job,
+    config,
+    *,
+    proposal=None,
+    error=None,
+    attempts=0,
+    origin="model",
+    in_progress=False,
+):
     result = {
         "case_id": job["case_id"],
         "request_digest": job["request_digest"],
         "config": config,
         "config_digest": fingerprint(config),
         "origin": origin,
-        "status": "failed" if error else "needs_review",
+        "status": "in_progress" if in_progress else ("failed" if error else "needs_review"),
         "proposal": proposal.model_dump() if proposal is not None else None,
         "error": error,
         "attempts": attempts,
@@ -261,7 +258,7 @@ def load_result(directory, job):
             or result["case_id"] != job["case_id"]
             or result["request_digest"] != job["request_digest"]
             or result["config_digest"] != fingerprint(result["config"])
-            or result["status"] not in {"failed", "needs_review"}
+            or result["status"] not in {"failed", "needs_review", "in_progress"}
         ):
             raise ValueError("invalid checkpoint")
         if result["status"] == "needs_review":
@@ -273,8 +270,16 @@ def load_result(directory, job):
         ) from exc
 
 
+@batch_locked
 def run_conditions(
-    directory, client, config, *, retry_failed=False, max_attempts=2, max_chars=60000
+    directory,
+    client,
+    config,
+    *,
+    retry_failed=False,
+    retry_interrupted=False,
+    max_attempts=2,
+    max_chars=60000,
 ):
     if (
         type(max_attempts) is not int
@@ -290,8 +295,14 @@ def run_conditions(
     if any(r and r["config_digest"] != fingerprint(run_config) for r in existing):
         raise IntegrationError("rag_condition_input", "提取模型或配置已变化，请新建任务目录。")
     for job, previous in zip(jobs, existing, strict=True):
-        if previous and (previous["status"] == "needs_review" or not retry_failed):
-            continue
+        if previous:
+            state = previous["status"]
+            if state == "needs_review":
+                continue
+            if state == "failed" and not retry_failed:
+                continue
+            if state == "in_progress" and not retry_interrupted:
+                continue
         attempts = previous["attempts"] if previous else 0
         text = json.dumps(job["material"], ensure_ascii=False)
         if len(text) > max_chars:
@@ -299,6 +310,14 @@ def run_conditions(
             continue
         for _ in range(max_attempts):
             attempts += 1
+            save_result(
+                directory,
+                job,
+                run_config,
+                in_progress=True,
+                error="request_outcome_unknown",
+                attempts=attempts,
+            )
             try:
                 proposal = validate_proposal(job, parse_response(client.generate(PROMPT, text)))
             except IntegrationError as exc:
@@ -312,7 +331,7 @@ def run_conditions(
                 break
             save_result(directory, job, run_config, error=code, attempts=attempts)
         print(f"Processed {job['case_id']}", flush=True)
-    return condition_status(directory)
+    return _condition_status(directory)
 
 
 class ConfiguredConditionModel:
@@ -359,6 +378,7 @@ class ConfiguredConditionModel:
         return content
 
 
+@batch_locked
 def import_condition_responses(directory, source, *, producer):
     """Import externally prepared model/manual drafts, with explicit origin; not approval."""
     if not isinstance(producer, str) or not producer.strip():
@@ -374,9 +394,18 @@ def import_condition_responses(directory, source, *, producer):
         ):
             raise IntegrationError("rag_condition_input", "候选 ID 不匹配、重复或存在额外字段。")
         job = by_id[row["case_id"]]
-        if checkpoint_path(directory, job).exists():
-            raise IntegrationError("rag_condition_input", "已有候选结果，导入不会覆盖。")
-        validated.append((job, validate_proposal(job, row["proposal"])))
+        candidate = validate_proposal(job, row["proposal"])
+        previous = load_result(directory, job)
+        if previous:
+            if (
+                previous["origin"] != "imported_draft"
+                or previous["config"] != {"producer": producer, "prompt_version": PROMPT_VERSION}
+                or previous["status"] != "needs_review"
+                or previous["proposal"] != candidate.model_dump()
+            ):
+                raise IntegrationError("rag_condition_input", "已有不同候选结果，导入不会覆盖。")
+        else:
+            validated.append((job, candidate))
         seen.add(row["case_id"])
     for job, proposal in validated:
         save_result(
@@ -386,10 +415,15 @@ def import_condition_responses(directory, source, *, producer):
             proposal=proposal,
             origin="imported_draft",
         )
-    return condition_status(directory)
+    return _condition_status(directory)
 
 
+@batch_locked
 def condition_status(directory):
+    return _condition_status(directory)
+
+
+def _condition_status(directory):
     _, jobs = load_jobs(directory)
     counts = Counter()
     lines = ["历史条件候选复核（未批准的候选不会自动进入知识库）", ""]
@@ -443,12 +477,11 @@ def condition_status(directory):
     return {"total": len(jobs), **dict(counts), "review_file": str(output / "review.txt")}
 
 
+@batch_locked
 def export_conditions(directory, reviews, destination):
     _, jobs = load_jobs(directory)
     by_id = {job["case_id"]: job for job in jobs}
     output, seen, rows, decisions = Path(destination), set(), [], []
-    if output.exists() or output.with_name(output.name + ".review.json").exists():
-        raise IntegrationError("rag_condition_input", "导出文件已存在，请使用新文件名。")
     for _, review in read_rows(Path(reviews)):
         if (
             set(review) != {"case_id", "result_digest", "decision", "reviewer", "note"}
@@ -481,17 +514,37 @@ def export_conditions(directory, reviews, destination):
         decisions.append(review)
     if not rows:
         raise IntegrationError("rag_condition_input", "没有已批准的结果可导出。")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("x", encoding="utf-8") as handle:
-        handle.write("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
-    # Review provenance remains local; exported JSONL stays compatible with prepare --annotations.
-    write_json(
-        output.with_name(output.name + ".review.json"),
-        {
-            "annotations_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
-            "decisions": decisions,
-            "accepted": len(rows),
-            "semantics": "Reviewer labels are audit metadata, not identity authentication",
-        },
-    )
+    content = ("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n").encode("utf-8")
+    audit = {
+        "annotations_sha256": hashlib.sha256(content).hexdigest(),
+        "decisions": decisions,
+        "accepted": len(rows),
+        "semantics": "Reviewer labels are audit metadata, not identity authentication",
+    }
+    publish_export(output, content, audit)
     return {"accepted": len(rows), "destination": str(output)}
+
+
+def publish_export(output, content, audit):
+    """Stage both files; recover an identical partial publication without overwriting files."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    sidecar = output.with_name(output.name + ".review.json")
+    audit_bytes = json.dumps(audit, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+    with exclusive_lock(output.with_name("." + output.name + ".lock")):
+        if output.exists() and sidecar.exists():
+            raise IntegrationError("rag_condition_input", "导出文件已存在，请使用新文件名。")
+        for target, expected in ((output, content), (sidecar, audit_bytes)):
+            if target.exists() and target.read_bytes() != expected:
+                raise IntegrationError(
+                    "rag_condition_input", "已有导出内容不一致，请使用新文件名。"
+                )
+        with tempfile.TemporaryDirectory(prefix=".condition-export-", dir=output.parent) as stage:
+            staged_output, staged_audit = Path(stage) / "annotations", Path(stage) / "audit"
+            staged_output.write_bytes(content)
+            staged_audit.write_bytes(audit_bytes)
+            # Hard links publish complete files atomically and refuse existing destinations.
+            # After an interruption, an identical existing half is retained and completed.
+            if not sidecar.exists():
+                os.link(staged_audit, sidecar)
+            if not output.exists():
+                os.link(staged_output, output)

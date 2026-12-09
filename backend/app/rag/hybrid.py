@@ -3,7 +3,7 @@
 import asyncio
 import math
 from pathlib import Path
-from threading import Lock
+from threading import BoundedSemaphore, Event, Lock
 
 import numpy as np
 
@@ -44,6 +44,8 @@ class HybridRetriever:
         self.encoder = encoder
         self._loaded = None
         self._lock = Lock()
+        self._search_slot = Lock()
+        self._admission = BoundedSemaphore(5)
 
     def _load(self):
         with self._lock:
@@ -56,7 +58,7 @@ class HybridRetriever:
                         "bundle": manifest.index_version,
                         "recall_k": self.recall_k,
                         "min_similarity": self.min_similarity,
-                        "algorithm": "case-max-cosine-bm25-v1-k1=1.2-b=0.75",
+                        "algorithm": "case-max-cosine-bm25-v2-k1=1.2-b=0.75",
                     }
                 )
                 if self.expected_version and retrieval_version != self.expected_version:
@@ -78,18 +80,27 @@ class HybridRetriever:
             "min_similarity": self.min_similarity,
         }
 
-    def inspect(self, query: str, limit: int = 5):
+    def inspect(self, query: str, limit: int = 5, *, _cancelled=None):
         """Debug scores are kept outside the shared HistoricalCase contract."""
         if not isinstance(query, str) or type(limit) is not int or not 1 <= limit <= 100:
             raise IntegrationError("rag_invalid_query", "查询须为文本，limit 须为 1–100 的整数。")
+
+        def check_cancelled():
+            if _cancelled is not None and _cancelled.is_set():
+                raise IntegrationError("rag_search_cancelled", "检索请求已取消。")
+
+        check_cancelled()
         index, _, values, owners, _ = self._load()
+        check_cancelled()
         query_tokens = set(tokens(query))
-        if not query_tokens or not len(owners):
+        if not query.strip() or not len(owners):
             return {"candidates": [], "results": []}
         chunks = self.encoder.chunks(query, query=True)
         if not chunks:
             return {"candidates": [], "results": []}
+        check_cancelled()
         query_vectors = np.asarray(self.encoder.encode([c[0] for c in chunks]), dtype=np.float32)
+        check_cancelled()
         try:
             validate_vectors(query_vectors, len(chunks), self.encoder.dimension)
         except ValueError as exc:
@@ -97,11 +108,13 @@ class HybridRetriever:
         scores = np.full(len(index.cases), -np.inf, dtype=np.float32)
         # Each case appears once; its best matching document/query chunk supplies its score.
         for vector in query_vectors:
+            check_cancelled()
             np.maximum.at(scores, owners, np.clip(values @ vector, -1.0, 1.0))
         candidates = sorted(
             (i for i, score in enumerate(scores) if score > self.min_similarity),
             key=lambda i: (-float(scores[i]), index.cases[i].case_id),
         )[: max(self.recall_k, limit)]
+        check_cancelled()
         bm25 = self.store._bm25_scores(query_tokens, index)
         ranked = sorted(
             candidates,
@@ -118,5 +131,34 @@ class HybridRetriever:
         return {"candidates": [row(i) for i in candidates], "results": [row(i) for i in ranked]}
 
     async def search_cases(self, query: str, limit: int) -> list[HistoricalCase]:
-        result = await asyncio.to_thread(self.inspect, query, limit)
-        return [HistoricalCase.model_validate(row["case"]) for row in result["results"]]
+        if not self._admission.acquire(blocking=False):
+            raise IntegrationError("rag_search_busy", "检索队列已满，请稍后重试。")
+        acquired = dispatched = False
+        cancelled = Event()
+
+        def perform():
+            try:
+                return self.inspect(query, limit, _cancelled=cancelled)
+            finally:
+                self._search_slot.release()
+                self._admission.release()
+
+        try:
+            while not self._search_slot.acquire(blocking=False):
+                await asyncio.sleep(0.01)
+            acquired = True
+            task = asyncio.create_task(asyncio.to_thread(perform))
+            dispatched = True
+            try:
+                result = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled.set()
+                # Native encoding cannot be interrupted; keep its slot until the worker exits.
+                task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+                raise
+            return [HistoricalCase.model_validate(row["case"]) for row in result["results"]]
+        finally:
+            if not dispatched:
+                if acquired:
+                    self._search_slot.release()
+                self._admission.release()
