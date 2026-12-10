@@ -254,6 +254,7 @@ def test_backend_uses_vector_recall_and_records_version(tmp_path, monkeypatch):
 
 
 def test_real_factory_requires_valid_rag_assets(tmp_path, monkeypatch):
+    monkeypatch.setenv("FVA_RAG_BACKEND", "bge")
     from app.main import build_app
 
     monkeypatch.setenv("FVA_RAG_INDEX", str(tmp_path / "missing-index.json"))
@@ -295,6 +296,7 @@ def test_search_cli_uses_vector_candidates(tmp_path, monkeypatch, capsys):
 
 
 def test_real_factory_loads_vector_retriever(tmp_path, monkeypatch):
+    monkeypatch.setenv("FVA_RAG_BACKEND", "bge")
     from app.main import build_app
     from fastapi.testclient import TestClient
 
