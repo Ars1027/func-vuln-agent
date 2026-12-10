@@ -918,6 +918,8 @@ def test_fts5_excludes_fix_even_for_parent(mode, entry, tmp_path, monkeypatch):
             sample.pop("target")
             prepared = client.post("/api/snapshots", json={**sample, "revision": "parent"})
             assert prepared.status_code == 200
+            alias = {**sample, "commit_url": COMMIT_URL + "/", "revision": "parent"}
+            assert client.post("/api/snapshots", json=alias).json() == prepared.json()
             response = client.post("/api/detections", json={**prepared.json(), "mode": mode})
         assert response.status_code == 202
         task = response.json()["task_id"]

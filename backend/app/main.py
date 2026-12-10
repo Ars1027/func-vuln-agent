@@ -48,6 +48,7 @@ def build_app():
     config = load_config()
     backend = os.getenv("FVA_RAG_BACKEND", "fts5")
     hosts = load_allowed_hosts()
+    canonical_source = None
     review_runner = None
     if backend == "bge":
         retriever, config = configured_retriever(config)
@@ -55,6 +56,10 @@ def build_app():
         # Direct requests without a prepared sample cannot safely exclude its fix.
         retriever = UnavailableAdapters()
         index = Path(os.getenv("FVA_HISTORY_INDEX", "storage/history.sqlite3"))
+
+        def canonical_source(commit_url: str) -> str:
+            target = parse_commit_url(commit_url, hosts)
+            return f"https://{target.host}/{target.owner}/{target.repo}/commit/{target.commit}"
 
         def review_runner(commit_url: str):
             revision = parse_commit_url(commit_url, hosts).commit
@@ -81,6 +86,7 @@ def build_app():
         preparation=repository,
         exporter=CourseExporter(),
         review_runner=review_runner,
+        canonical_source=canonical_source,
         config=config,
     )
     return create_app(

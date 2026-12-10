@@ -79,9 +79,11 @@ class Services:
         exporter: ResultExporter,
         config: RunConfig,
         review_runner: Callable[[str], Runner] | None = None,
+        canonical_source: Callable[[str], str] | None = None,
     ):
         if config != runner.config:
             raise ValueError("service and runner must use the same RunConfig")
+        self.canonical_source = canonical_source
         self.review_runner = review_runner
         self.runner = runner
         self.preparation = preparation

@@ -673,7 +673,10 @@ def create_app(
                     "preparation_mismatch", "Prepared sample idx or function changed."
                 )
             if services.review_runner:
-                store.remember_source(sample, request.commit_url)
+                source = services.canonical_source
+                store.remember_source(
+                    sample, source(request.commit_url) if source else request.commit_url
+                )
             return sample
         except IntegrationError as exc:
             status = 422 if exc.code in {"unsupported_commit_url", "unsupported_host"} else 503
