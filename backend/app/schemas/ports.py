@@ -78,9 +78,11 @@ class Services:
         preparation: Preparation,
         exporter: ResultExporter,
         config: RunConfig,
+        review_runner: Callable[[str], Runner] | None = None,
     ):
         if config != runner.config:
             raise ValueError("service and runner must use the same RunConfig")
+        self.review_runner = review_runner
         self.runner = runner
         self.preparation = preparation
         self.exporter = exporter

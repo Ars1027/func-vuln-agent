@@ -71,3 +71,15 @@ PPT 的 P-V 描述括注用词为“漏报修复版”；这里按其明确给�
 - 课程评测脚本的输入输出、缺失结果处理和评分计算。
 
 数据接入确认由陈子星负责，评分实现由史鹏飞负责。
+
+### 正式结果评分
+
+在仓库根目录设置 `PYTHONPATH=backend`，将下发的文件放在本地
+`data/dataset/`。在生成完整预测后执行：
+
+```shell
+python -m app.evaluation --evaluator data/dataset/evaluation.py --dataset data/dataset/test.jsonl --result artifacts/result.jsonl
+```
+
+该命令调用指定的课程 Python 脚本，核对 300 个唯一标识与 150 个完整配对，
+输出四类对数、等级、误报数与漏报数。针对小批结果，直接运行课程脚本查看跳过组数。

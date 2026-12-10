@@ -1,9 +1,11 @@
 # 历史案例条件与向量检索
 
-检索固定采用本地 BGE 向量召回与 BM25 重排，通过异步
+默认配置使用[原版 FTS5 课程历史检索](FTS5.md)。本页介绍可选的 BGE 后端。
+
+设置 `FVA_RAG_BACKEND=bge` 后，服务使用本地 BGE 向量召回与 BM25 重排，通过异步
 `search_cases(query, limit)` 返回共享类型 `HistoricalCase`。
 `CaseStore` 只负责案例索引读取、校验和 BM25 统计，不提供独立检索入口。
-`HybridRetriever` 执行完整检索流程。没有模式切换或独立的 BM25 检索功能。
+`HybridRetriever` 执行完整检索流程。切换后端后需要重启服务。
 
 ## 环境与模型
 
@@ -120,6 +122,7 @@ statement 最长 2000 字符、excerpt 最长 12000 字符，拒绝空白、重�
 离线 UI 演示使用独立的 `app.demo`，不依赖真实索引。
 
 ```powershell
+$env:FVA_RAG_BACKEND = 'bge'
 $env:FVA_RAG_INDEX = 'storage/rag/history-v2/index.json'
 $env:FVA_RAG_VECTORS = 'storage/rag/history-bge-v2'
 $env:FVA_RAG_MODEL = 'storage/models/bge-small-en-v1.5'

@@ -1,6 +1,7 @@
 """本地单进程检测 API，持久化保存任务及事件状态。"""
 
 import asyncio
+import hashlib
 import json
 import logging
 import sqlite3
@@ -83,6 +84,10 @@ class TaskStore:
                 failure_json TEXT, active_json TEXT, measurement_json TEXT,
                 PRIMARY KEY (task_id, position)
             );
+            CREATE TABLE IF NOT EXISTS prepared_sources (
+                snapshot_ref TEXT, idx_json TEXT, func_hash TEXT, commit_url TEXT,
+                PRIMARY KEY (snapshot_ref, idx_json, func_hash, commit_url)
+            );
             CREATE TABLE IF NOT EXISTS events (
                 task_id TEXT NOT NULL REFERENCES tasks(id), seq INTEGER NOT NULL,
                 event_json TEXT NOT NULL, PRIMARY KEY (task_id, seq)
@@ -90,6 +95,33 @@ class TaskStore:
         """)
         self.config = config
         self.subscribers: dict[str, set[asyncio.Event]] = {}
+
+    @staticmethod
+    def _prepared_key(sample: DetectionInput) -> tuple[str, str, str]:
+        return (
+            sample.snapshot_ref,
+            _dump(sample.idx),
+            hashlib.sha256(sample.func.encode()).hexdigest(),
+        )
+
+    def remember_source(self, sample: DetectionInput, commit_url: str) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO prepared_sources VALUES (?, ?, ?, ?)",
+                (*self._prepared_key(sample), commit_url),
+            )
+
+    def prepared_source(self, sample: DetectionInput) -> str | None:
+        rows = self.db.execute(
+            "SELECT commit_url FROM prepared_sources "
+            "WHERE snapshot_ref=? AND idx_json=? AND func_hash=?",
+            self._prepared_key(sample),
+        ).fetchall()
+        if len(rows) > 1:
+            raise IntegrationError(
+                "ambiguous_source", "Use a batch with an explicit course commit."
+            )
+        return rows[0][0] if rows else None
 
     def close(self) -> None:
         self.db.close()
@@ -115,7 +147,9 @@ class TaskStore:
         for subscriber in self.subscribers.get(task_id, ()):
             subscriber.set()
 
-    def create(self, rows: list[tuple[str, CourseSample | DetectionInput]], mode: Mode) -> str:
+    def create(
+        self, rows: list[tuple[str, CourseSample | DetectionInput | SnapshotRequest]], mode: Mode
+    ) -> str:
         task_id = uuid4().hex
         with self.db:
             self.db.execute(
@@ -438,7 +472,7 @@ def create_app(
         task_id: str,
         position: int,
         kind: str,
-        input_value: CourseSample | DetectionInput,
+        input_value: CourseSample | DetectionInput | SnapshotRequest,
         mode: Mode,
     ) -> None:
         async with semaphore:
@@ -446,7 +480,7 @@ def create_app(
             idx = input_value.idx
             original_func = input_value.func
             started = time.perf_counter()
-            phase = "preparation" if kind == "course" else "analysis"
+            phase = "preparation" if kind in {"course", "snapshot"} else "analysis"
 
             def failed_measurement() -> Measurement:
                 return Measurement(
@@ -466,6 +500,9 @@ def create_app(
                 if kind == "course":
                     async with asyncio.timeout(services.config.timeout_seconds):
                         sample = await services.preparation.prepare_course(input_value)
+                elif kind == "snapshot":
+                    async with asyncio.timeout(services.config.timeout_seconds):
+                        sample = await services.preparation.prepare_snapshot(input_value)
                 else:
                     sample = input_value
                 if idx_key(sample.idx) != idx_key(idx) or sample.func != original_func:
@@ -473,7 +510,16 @@ def create_app(
                         "preparation_mismatch", "Prepared sample idx or function changed."
                     )
                 phase = "analysis"
-                report, measurement = await services.runner.run(sample, mode, emit)
+                runner = services.runner
+                if mode != "function_only" and services.review_runner:
+                    source = (
+                        input_value.commit_url
+                        if isinstance(input_value, (CourseSample, SnapshotRequest))
+                        else store.prepared_source(sample)
+                    )
+                    if source:
+                        runner = services.review_runner(source)
+                report, measurement = await runner.run(sample, mode, emit)
                 if idx_key(report.idx) != idx_key(idx) or idx_key(measurement.idx) != idx_key(idx):
                     raise IntegrationError("report_mismatch", "Result idx changed during analysis.")
                 if (
@@ -523,7 +569,9 @@ def create_app(
                 store.finish_sample(task_id, position, None, failure, failed_measurement())
 
     async def run_task(
-        task_id: str, rows: list[tuple[str, CourseSample | DetectionInput]], mode: Mode
+        task_id: str,
+        rows: list[tuple[str, CourseSample | DetectionInput | SnapshotRequest]],
+        mode: Mode,
     ) -> None:
         children: list[asyncio.Task] = []
         try:
@@ -552,7 +600,9 @@ def create_app(
             except Exception as abort_exc:
                 log_failure(logger, "abort_task", abort_exc, task_id=task_id)
 
-    def schedule(rows: list[tuple[str, CourseSample | DetectionInput]], mode: Mode) -> TaskView:
+    def schedule(
+        rows: list[tuple[str, CourseSample | DetectionInput | SnapshotRequest]], mode: Mode
+    ) -> TaskView:
         task_id = store.create(rows, mode)
         worker = asyncio.create_task(run_task(task_id, rows, mode))
         workers.add(worker)
@@ -591,6 +641,18 @@ def create_app(
             request.mode,
         )
 
+    @app.post("/api/reviews", status_code=202)
+    async def create_review(samples: list[SnapshotRequest]) -> TaskView:
+        if not 1 <= len(samples) <= max_batch_samples:
+            raise ApiError(422, "invalid_review_size", "Invalid number of review functions.")
+        if len({s.idx for s in samples}) != len(samples) or any(
+            s.revision != "commit" for s in samples
+        ):
+            raise ApiError(
+                422, "invalid_review", "Expected unique functions at the reviewed commit."
+            )
+        return schedule([("snapshot", sample) for sample in samples], "conditions")
+
     @app.post("/api/batches", status_code=202)
     async def create_batch(
         file: UploadFile = File(...), mode: Mode = Form("conditions")
@@ -610,6 +672,8 @@ def create_app(
                 raise IntegrationError(
                     "preparation_mismatch", "Prepared sample idx or function changed."
                 )
+            if services.review_runner:
+                store.remember_source(sample, request.commit_url)
             return sample
         except IntegrationError as exc:
             status = 422 if exc.code in {"unsupported_commit_url", "unsupported_host"} else 503

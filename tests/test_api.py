@@ -845,3 +845,89 @@ def test_discussion_uses_selected_completed_report(tmp_path, monkeypatch):
         }
         assert client.post(url, json=data).json() == {"answer": "See e1."}
         assert client.post(url, json={**data, "idx": "5"}).status_code == 404
+
+
+def test_automatic_review_creates_conditions_task(tmp_path):
+    app, runner, _ = app_for(tmp_path / "tasks.db")
+    with TestClient(app) as client:
+        row = {
+            "idx": "fixture.cpp:3",
+            "func": "int example(){return 1;}",
+            "revision": "commit",
+            "commit_url": "https://github.com/owner/repo/commit/abcdef1",
+        }
+        accepted = client.post("/api/reviews", json=[row])
+        assert accepted.status_code == 202
+        task = accepted.json()["task_id"]
+        wait_status(client, task, "completed")
+        assert runner.calls[0][1] == "conditions"
+        assert runner.calls[0][0].func == row["func"]
+        assert client.get(f"/api/tasks/{task}/reports").json()["reports"][0]["idx"] == row["idx"]
+        assert client.post("/api/reviews", json=[row, row]).status_code == 422
+
+
+@pytest.mark.parametrize("mode", ["rag_context", "conditions"])
+@pytest.mark.parametrize("entry", ["batch", "prepared"])
+def test_fts5_excludes_fix_even_for_parent(mode, entry, tmp_path, monkeypatch):
+    from app import main
+    from app.rag.catalog import build
+    from test_agent import ScriptModel, call
+    from test_repository_prepare import BUGGY_FUNC, COMMIT, COMMIT_URL, build_adapters
+
+    # Both records match the query. The current fix must be absent even when the
+    # tested function was prepared from its parent.
+    source = tmp_path / "knowledge.jsonl"
+    index = tmp_path / "history.sqlite3"
+    base = dict(
+        target=0,
+        func="int sample(){return 0;}",
+        project="fixture",
+        cwe=[],
+        cve="fixture",
+        cve_desc="bounds",
+        commit_message="check bounds",
+        commit_url=COMMIT_URL,
+    )
+    rows = [dict(base, idx=i, commit_id=sha) for i, sha in enumerate([COMMIT, "a" * 40])]
+    source.write_text("\n".join(map(json.dumps, rows)), encoding="utf8")
+    build(source, index)
+    repo = build_adapters(tmp_path)
+    monkeypatch.setattr(main, "RepositoryAdapters", lambda *args, **kwargs: repo)
+    monkeypatch.setenv("FVA_DB_PATH", str(tmp_path / "tasks.sqlite3"))
+    monkeypatch.setenv("FVA_HISTORY_INDEX", str(index))
+    monkeypatch.setattr(
+        main,
+        "configured_model",
+        lambda config: ScriptModel(
+            [
+                call("search_cases", {"query": "bounds", "limit": 5}),
+                call("read_file", {"path": "src/buf.c", "start_line": 3, "end_line": 3}),
+                call("finish", {"prediction": 0, "reason": "Synthetic integration fixture."}),
+            ]
+        ),
+    )
+    with TestClient(main.build_app()) as client:
+        sample = dict(idx=1, target=1, func=BUGGY_FUNC, commit_url=COMMIT_URL)
+        if entry == "batch":
+            response = client.post(
+                "/api/batches",
+                files={"file": ("dev.jsonl", json.dumps(sample))},
+                data={"mode": mode},
+            )
+        else:
+            sample.pop("target")
+            prepared = client.post("/api/snapshots", json={**sample, "revision": "parent"})
+            assert prepared.status_code == 200
+            response = client.post("/api/detections", json={**prepared.json(), "mode": mode})
+        assert response.status_code == 202
+        task = response.json()["task_id"]
+        wait_status(client, task, "completed")
+        report = client.get(f"/api/tasks/{task}/reports").json()["reports"][0]
+        assert [e["source"] for e in report["evidence"] if e["kind"] == "historical"] == [
+            "knowledge.jsonl#2"
+        ]
+        assert [t["tool"] for t in report["trace"]] == [
+            "locate_function",
+            "search_cases",
+            "read_file",
+        ]

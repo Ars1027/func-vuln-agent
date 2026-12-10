@@ -1,6 +1,6 @@
 # 后端接口检查点与本地联调
 
-这是 #1 的 M1 接口检查点及 #5 的阶段性交付。#2 已接入课程历史训练集的本地检索，使用方法见 [RAG 模块说明](../backend/app/rag/README.md)。合成样例只验证程序行为，不代表漏洞检测效果。#1 保持开启，待 M3 真实集成验收；课程导出和完整检测效果仍需相应模块联调。
+这是 #1 的 M1 接口检查点及 #5 的阶段性交付。#2 已接入课程历史训练集的本地检索，使用方法见 [RAG 模块说明](../backend/app/rag/README.md)。合成样例只验证程序行为，不代表漏洞检测效果。#1 跟踪 M3 的三组对照和最终集成验收。
 
 ## 安装与运行
 
@@ -21,7 +21,7 @@ curl -F "file=@examples/synthetic.jsonl" -F "mode=conditions" http://127.0.0.1:8
 
 返回 `task_id` 后查询 `/api/tasks/{task_id}`、`/reports`、`/events`、`/measurements`，完成后请求 `/result.jsonl`。样例故意同时使用整数 `1` 和字符串 `"1"`，供 Web 验证类型隔离。所有样例内容来自本项目人工编写，无真实课程记录。
 
-生产适配入口（依赖仍待各负责人接入）：
+本地课程服务入口：
 
 ```sh
 uv run uvicorn app.main:build_app --factory --app-dir backend --host 127.0.0.1 --port 8000
@@ -45,7 +45,7 @@ uv run uvicorn app.main:build_app --factory --app-dir backend --host 127.0.0.1 -
 | 史鹏飞 #7 | `ResultExporter.export(input_ids, reports)` | 输出仅有 `idx/prediction` 的完整有序 JSONL；保留标识类型 |
 | 周德铭 #6 | HTTP、SSE、`ReportsSnapshot` | 初始快照加 seq 续接，样本内 ID 更新，不合并整数和字符串 idx |
 
-#3/#4 的默认适配器位于 `backend/app/repository/`，模块说明、快照布局、错误码与验证记录见该目录 [README](../backend/app/repository/README.md)；`app.main` 已接入准备层、仓库工具与 `HybridRetriever`，导出仍由缺失适配器返回 `dependency_unavailable`。
+#3/#4 的默认适配器位于 `backend/app/repository/`，模块说明、快照布局、错误码与验证记录见该目录 [README](../backend/app/repository/README.md)；`app.main` 已接入准备层、仓库工具、历史检索和课程结果导出。
 
 `POST /api/snapshots` 的请求为 `{idx, func, commit_url, revision}`，`revision` 必填，响应为可直接提交检测的 `{idx, func, snapshot_ref}`。单条检测增加可选 `mode`；批量表单字段名为 `file` 和 `mode`。课程 JSONL 暂只接受已确认的四字段，拿到数据后由 #1 核对扩展字段，而不是将未审查的字段传给模型。
 
@@ -96,7 +96,7 @@ uv run pytest -q
 
 自动验证使用合成材料与脚本模型，不调用付费 API。重点覆盖支持证据、反证、未知条件、跨函数上下文、错误与预算、会话隔离、SSE 断线恢复、批量部分失败及进程重启恢复。CI 在 Python 3.11 执行同一组检查。
 
-课程数据到达后仍需核对：实际字段和 idx 类型、配对信息、历史/待测划分、commit_url 形式、父提交规则、函数定位、课程 `evaluate.py`。实际模型连通性与自主分析质量、真实快照工具隔离、Web 联调和三组效果/成本对照尚未验收；本阶段不关闭 #1/#5。
+原版 conditions-v3 的完整课程评分和运行配置见 [FTS5 基线记录](../backend/app/rag/FTS5.md)。#7 跟踪三组结果的同配置对照。
 
 ### Web 报告问答与模型配置
 
@@ -104,7 +104,7 @@ uv run pytest -q
 
 ## 本地向量检索配置
 
-RAG 使用本地 BGE 向量召回与 BM25 重排。运行环境需安装项目依赖及 `requirements-rag.txt`，通过 `FVA_RAG_INDEX`、`FVA_RAG_VECTORS`、`FVA_RAG_MODEL` 分别指定案例索引、向量目录和本地模型目录。
+默认使用 [SQLite FTS5](../backend/app/rag/FTS5.md)。设置 `FVA_RAG_BACKEND=bge` 即可启用本地 BGE 向量召回与 BM25 重排。运行环境需安装项目依赖及 `requirements-rag.txt`，通过 `FVA_RAG_INDEX`、`FVA_RAG_VECTORS`、`FVA_RAG_MODEL` 分别指定案例索引、向量目录和本地模型目录。
 
 服务启动时校验索引及模型，自动记录数据和检索版本。若指定 `FVA_INDEX_VERSION`，使用 `search --explain` 返回的 `index_version`。
 
