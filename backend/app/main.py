@@ -6,6 +6,7 @@ from pathlib import Path
 from app.agent import AgentRunner, openai_model_factory
 from app.api.service import create_app
 from app.integrations import UnavailableAdapters
+from app.rag.config import configured_retriever
 from app.repository import RepositoryAdapters
 from app.repository.urls import DEFAULT_ALLOWED_HOSTS
 from app.schemas.models import RunConfig
@@ -42,7 +43,7 @@ def load_allowed_hosts() -> tuple[str, ...]:
 
 
 def build_app():
-    config = load_config()
+    retriever, config = configured_retriever(load_config())
     unavailable = UnavailableAdapters()
     repository = RepositoryAdapters(
         os.getenv("FVA_STORAGE_DIR", "storage"),
@@ -51,7 +52,7 @@ def build_app():
     services = Services(
         runner=AgentRunner(
             repository=repository,
-            retriever=unavailable,
+            retriever=retriever,
             model_factory=configured_model,
             config=config,
         ),
