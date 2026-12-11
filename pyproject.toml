@@ -10,10 +10,14 @@ dependencies = [
   "pydantic>=2.10,<3",
   "langgraph>=1,<2",
   "langchain-openai>=1,<2",
+  "httpx>=0.28,<1",
+  "tree-sitter>=0.27.0",
+  "tree-sitter-c>=0.24.2",
+  "tree-sitter-cpp>=0.23.4",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "httpx>=0.28,<1", "ruff>=0.11,<1"]
+dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "ruff>=0.11,<1"]
 
 [tool.pytest.ini_options]
 pythonpath = ["backend"]

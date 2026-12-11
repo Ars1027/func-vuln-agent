@@ -10,7 +10,7 @@
 
 臧天心的准备模块按 `target=1` 取修复提交父版本，按 `target=0` 取修复提交版本。多父提交或函数与快照不一致时返回错误，由 #1 核对数据规则。
 
-Web 单样本输入函数与修复提交链接，明确选择“该提交”或“父提交”，分别传 `revision=commit` 或 `revision=parent`。缺少选择时提示补齐。Bot 的显式提交请求传 `revision=commit`。
+Web 单样本输入函数与修复提交链接，明确选择“该提交”或“父提交”，分别传 `revision=commit` 或 `revision=parent`。缺少选择时提示补齐。Bot 审查 PR head 时传 `revision=commit`。
 
 | 检测请求字段 | 含义 |
 | --- | --- |
