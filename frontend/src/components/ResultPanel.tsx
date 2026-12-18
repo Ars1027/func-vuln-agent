@@ -49,6 +49,8 @@ function matchesFilter(sample: SampleState, filter: SampleFilter, query: string)
 
 interface Props {
   state: TaskState;
+  selectedKey: string | null;
+  onSelectSample: (key: string) => void;
   loading: boolean;
   loadError: DisplayError | null;
   downloadError: DisplayError | null;
@@ -61,6 +63,8 @@ interface Props {
 
 export function ResultPanel({
   state,
+  selectedKey,
+  onSelectSample,
   loading,
   loadError,
   downloadError,
@@ -71,8 +75,6 @@ export function ResultPanel({
   wide,
 }: Props) {
   const samples = sampleList(state);
-  const firstKey = state.order[0] ?? null;
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [filter, setFilter] = useState<SampleFilter>("all");
   const [query, setQuery] = useState("");
 
@@ -83,16 +85,9 @@ export function ResultPanel({
   const [measurementsError, setMeasurementsError] = useState<DisplayError | null>(null);
   const telemetryReqId = useRef(0);
 
-  useEffect(() => {
-    if (selectedKey === null || state.samples[selectedKey] === undefined) {
-      setSelectedKey(firstKey);
-    }
-  }, [firstKey, selectedKey, state.samples]);
-
   // 切换任务时重置筛选与遥测面板状态
   useEffect(() => {
     telemetryReqId.current += 1;
-    setSelectedKey(null);
     setFilter("all");
     setQuery("");
     setTelemetryOpen(false);
@@ -158,7 +153,7 @@ export function ResultPanel({
       {wide && samples.length > 0 && (
         <label className="compact-selector">
           当前样本
-          <select value={selectedKey ?? ""} onChange={(e) => setSelectedKey(e.target.value)}>
+          <select value={selectedKey ?? ""} onChange={(e) => onSelectSample(e.target.value)}>
             {samples.map((s) => (
               <option key={idxKey(s.idx)} value={idxKey(s.idx)}>
                 {idxLabel(s.idx)}
@@ -209,7 +204,7 @@ export function ResultPanel({
                   state={state}
                   samplesOverride={samples.length > 1 ? filteredSamples : undefined}
                   selectedKey={selectedKey}
-                  onSelect={setSelectedKey}
+                  onSelect={onSelectSample}
                 />
               </div>
             )}
@@ -229,7 +224,7 @@ export function ResultPanel({
             <FailureList
               failures={state.failures}
               taskError={state.taskError}
-              onSelect={(f) => setSelectedKey(idxKey(f.idx))}
+              onSelect={(f) => onSelectSample(idxKey(f.idx))}
             />
           }
         />

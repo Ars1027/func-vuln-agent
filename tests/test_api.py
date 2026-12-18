@@ -933,3 +933,101 @@ def test_fts5_excludes_fix_even_for_parent(mode, entry, tmp_path, monkeypatch):
             "search_cases",
             "read_file",
         ]
+
+
+def test_progress_snapshot_accumulation_and_legacy_db_migration(tmp_path):
+    import sqlite3
+
+    from app.api.service import TaskStore
+    from app.schemas.models import RunConfig
+
+    db_path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript("""
+        CREATE TABLE tasks (
+            id TEXT PRIMARY KEY, status TEXT NOT NULL, mode TEXT NOT NULL,
+            total INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0,
+            config_json TEXT NOT NULL
+        );
+        CREATE TABLE inputs (
+            task_id TEXT NOT NULL REFERENCES tasks(id), position INTEGER NOT NULL,
+            idx_json TEXT NOT NULL, kind TEXT NOT NULL, input_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued', report_json TEXT,
+            failure_json TEXT, active_json TEXT, measurement_json TEXT,
+            PRIMARY KEY (task_id, position)
+        );
+        CREATE TABLE events (
+            task_id TEXT NOT NULL REFERENCES tasks(id), seq INTEGER NOT NULL,
+            event_json TEXT NOT NULL, PRIMARY KEY (task_id, seq)
+        );
+    """)
+    conn.close()
+
+    store = TaskStore(db_path, RunConfig())
+    cols = {row["name"] for row in store.db.execute("PRAGMA table_info(inputs)").fetchall()}
+    assert "progress_json" in cols
+
+    from app.schemas.models import DetectionInput
+
+    task_id = store.create(
+        [("detection", DetectionInput(idx=1, func="void f(){}", snapshot_ref="s"))],
+        "conditions",
+    )
+    store.start(task_id)
+    store.start_sample(task_id, 0)
+
+    stages = ["prep", "locate", "reason", "recall", "reason", "probe", "reason", "verdict"]
+    for i, stage in enumerate(stages):
+        store.append_analysis(
+            task_id,
+            0,
+            "agent_step",
+            {
+                "stage": stage,
+                "tool": None if stage in {"prep", "reason"} else "read_file",
+                "arguments": {"path": "src/a.c", "start_line": 1, "end_line": 5}
+                if stage == "probe"
+                else {},
+                "model_call": i,
+                "max_model_calls": 16,
+                "tool_calls": 1,
+                "max_tool_calls": 32,
+            },
+        )
+    store.append_analysis(
+        task_id,
+        0,
+        "model_usage",
+        {"input_tokens": 100, "output_tokens": 20, "cache_read_tokens": 80, "model_call": 1},
+    )
+    store.append_analysis(
+        task_id,
+        0,
+        "model_usage",
+        {"input_tokens": 200, "output_tokens": 30, "cache_read_tokens": None, "model_call": 2},
+    )
+
+    snap = store.reports(task_id)
+    events, _ = store.events_after(task_id, 0)
+    assert snap.started_at == events[0].timestamp
+    assert snap.finished_at is None
+    assert len(snap.progress) == 1
+    p = snap.progress[0]
+    assert p.idx == 1
+    assert p.input_tokens == 300
+    assert p.output_tokens == 50
+    assert p.cache_read_tokens is None
+    assert p.model_calls == 2
+    assert p.stage_counts["reason"] == 3
+    assert len(p.recent_steps) == 6
+    assert [s.stage for s in p.recent_steps] == stages[-6:]
+    assert p.last_step is not None and p.last_step.stage == "verdict"
+    store.abort(task_id, "interrupted", "Interrupted")
+    store.close()
+
+    store = TaskStore(db_path, RunConfig())
+    restored = store.reports(task_id)
+    events, _ = store.events_after(task_id, snap.seq)
+    assert restored.started_at == snap.started_at
+    assert restored.finished_at == events[-1].timestamp
+    store.close()

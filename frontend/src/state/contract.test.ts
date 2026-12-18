@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { TaskView } from "../api/types";
+import { EVENT_TYPES, type TaskView } from "../api/types";
 import { DEMO_TASK_EVENTS, DEMO_TASK_ID } from "./fixtures/demoEvents";
 import { createInitialTaskState, sampleList, taskProgress, taskReducer } from "./store";
 
@@ -101,5 +101,10 @@ describe("真实事件流回放（录制自 app.demo）", () => {
     expect(state.seq).toBe(12);
     expect(state.samples["s:1"].status).toBe("completed");
     expect(state.samples["s:1"].prediction).toBe(1);
+  });
+
+  it("EVENT_TYPES 包含实时遥测事件 model_usage 与 agent_step", () => {
+    expect(EVENT_TYPES).toContain("model_usage");
+    expect(EVENT_TYPES).toContain("agent_step");
   });
 });

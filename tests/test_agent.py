@@ -194,12 +194,18 @@ async def test_condition_can_be_supported_or_refuted_by_current_code(status, pre
     assert [e.kind for e in report.evidence] == ["code", "historical", "code"]
     assert measurement.model_calls == 4 and measurement.tool_calls == 3
     assert measurement.input_tokens == 40 and measurement.output_tokens == 16
-    assert {kind for kind, _ in events} == {"retrieval", "repository_read", "condition_update"}
-    assert events[0][0] == "condition_update"
-    assert events[0][1]["evidence"][0]["id"] == "e1"
-    assert events[1][0] == "repository_read"
-    retrieval_position = next(i for i, event in enumerate(events) if event[0] == "retrieval")
-    assert events[retrieval_position - 1][1]["evidence"][0]["id"] == "e2"
+    assert measurement.cache_read_tokens is None
+    core_events = [e for e in events if e[0] not in {"agent_step", "model_usage"}]
+    assert {kind for kind, _ in core_events} == {
+        "retrieval",
+        "repository_read",
+        "condition_update",
+    }
+    assert core_events[0][0] == "condition_update"
+    assert core_events[0][1]["evidence"][0]["id"] == "e1"
+    assert core_events[1][0] == "repository_read"
+    retrieval_position = next(i for i, event in enumerate(core_events) if event[0] == "retrieval")
+    assert core_events[retrieval_position - 1][1]["evidence"][0]["id"] == "e2"
     assert all(call_[1] == "opaque-one" for call_ in repo.calls)
     assert retriever.calls == [("copy bounds", 3)]
     assert all("opaque-one" not in str(messages) for messages in model.seen)
@@ -609,3 +615,66 @@ async def test_conditions_v4_cost_caches_duplicate_calls_and_emits_convergence_h
     payloads_c = [json.loads(m.content) for m in model_c.seen[-1] if isinstance(m, ToolMessage)]
     assert any(p.get("cached") is True for p in payloads_c)
     assert not any("convergence_hint" in p for p in payloads_c)
+
+
+def call_with_cache(name, args, input_tokens=100, output_tokens=20, cache_read=None):
+    message = AIMessage(
+        content="",
+        tool_calls=[{"name": name, "args": args, "id": f"call-{name}"}],
+    )
+    usage = {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
+    }
+    if cache_read is not None:
+        usage["input_token_details"] = {"cache_read": cache_read}
+    message.usage_metadata = usage
+    return message
+
+
+async def test_live_telemetry_steps_and_cache_usage():
+    _, measurement, events, _, _, _ = await run_script(
+        [
+            call_with_cache("search_cases", {"query": "bounds", "limit": 2}, 100, 10, 0),
+            call_with_cache("search_code", {"query": "memcpy"}, 200, 15, 160),
+            update("supported", ["e1"], "missing bounds"),
+            call_with_cache("finish", {"prediction": 1, "reason": "confirmed in e1"}, 250, 25, 200),
+        ]
+    )
+    # 3rd call (update_conditions) had no input_token_details -> cache_read_tokens is None
+    assert measurement.input_tokens == 560
+    assert measurement.output_tokens == 54
+    assert measurement.cache_read_tokens is None
+
+    usage_events = [payload for kind, payload in events if kind == "model_usage"]
+    assert [u["cache_read_tokens"] for u in usage_events] == [0, 160, None, 200]
+    assert [u["model_call"] for u in usage_events] == [1, 2, 3, 4]
+
+    step_events = [payload for kind, payload in events if kind == "agent_step"]
+    assert [(s["stage"], s["tool"]) for s in step_events] == [
+        ("locate", "locate_function"),
+        ("reason", None),
+        ("recall", "search_cases"),
+        ("reason", None),
+        ("probe", "search_code"),
+        ("reason", None),
+        ("assess", "update_conditions"),
+        ("reason", None),
+        ("verdict", "finish"),
+    ]
+    assert step_events[2]["arguments"] == {"query": "bounds", "limit": 2}
+    assert step_events[6]["arguments"] == {}
+
+    # When every call reports cache_read, Measurement sums cache_read_tokens
+    _, full_measurement, full_events, _, _, _ = await run_script(
+        [
+            call_with_cache("search_cases", {"query": "bounds", "limit": 1}, 120, 10, 40),
+            call_with_cache("finish", {"prediction": 0, "reason": "safe"}, 180, 12, 150),
+        ],
+        mode="rag_context",
+    )
+    assert full_measurement.input_tokens == 300
+    assert full_measurement.output_tokens == 22
+    assert full_measurement.cache_read_tokens == 190
+    assert any(k == "model_usage" for k, _ in full_events)

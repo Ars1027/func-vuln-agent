@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import type { EventEnvelope, ReportsSnapshot, TaskView } from "./api/types";
+import { createEmptyProgress } from "./state/store";
 import { DEMO_TASK_EVENTS, DEMO_TASK_ID } from "./state/fixtures/demoEvents";
 
 const DEMO_FUNC = "void copy(char *dst, const char *src, size_t n) { memcpy(dst, src, n); }";
@@ -164,10 +165,34 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
 });
 
 describe("App 单条检测流程", () => {
+  it("刷新任务链接后无需等待新事件就能看到计时和当前步骤", async () => {
+    window.history.replaceState(null, "", "?task=" + DEMO_TASK_ID);
+    const started_at = new Date(Date.now() - 125_000).toISOString();
+    server.snapshot = reportsSnapshot({
+      seq: 7,
+      started_at,
+      active_samples: [{ idx: 1, ...EMPTY_ANALYSIS }],
+      progress: [{
+        ...createEmptyProgress(1),
+        started_at,
+        stage_counts: { reason: 3 },
+        last_step: {
+          timestamp: started_at, stage: "reason", tool: null, arguments: {},
+          model_call: 3, max_model_calls: 28, tool_calls: 2, max_tool_calls: 32,
+        },
+      }],
+    });
+    render(<App />);
+    expect(await screen.findByText(/已运行 2 分/)).toBeTruthy();
+    expect(screen.getByText("第 3 / 28 轮模型推理")).toBeTruthy();
+    expect(screen.getByText(/^T\+02:/)).toBeTruthy();
+  });
+
   it("先读报告快照，再从其 seq 续接事件流", async () => {
     server.snapshot = reportsSnapshot({ seq: 5 });
     const source = await submitSingleSample();

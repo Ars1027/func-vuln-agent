@@ -113,3 +113,10 @@ Edge 152 以 `--headless=new --remote-debugging-port=9222` 启动，经 CDP 驱�
 - **不同源部署**：当前依赖 Vite 代理。若 `frontend/dist` 与后端分离部署，需要由部署入口反向代理
   `/api`，或由后端为界面来源补齐 CORS（属于 #1 集成范围）。
 - **鉴权**：后端当前无身份校验、单用户本机部署（见 `docs/backend.md`），界面同样不提供登录。
+
+## 实时遥测扩展（`model_usage` / `agent_step`）
+
+- 顶部按报告快照的 `started_at` 计时，任务结束时采用 `task_completed` 的时间，刷新后用 `finished_at` 恢复。飞行剖面的 T+ 按所选样本单独计算。
+- 当前阶段持续闪烁。短步骤从计数增加起保留 450 毫秒高亮，即使多个事件在一帧内到达，最新动作和完成状态也立即显示。系统设置减少动态效果时停用闪烁和短暂高亮。
+- 事件流新增 `model_usage`（按次累加输入/输出/缓存读取 token，缺失时传 `null` 不计作 0）与 `agent_step`（7 段分析阶段与预算进度），`/api/tasks/{task_id}/reports` 同步返回 `progress` 数组以支持刷新/重连恢复。
+- `app.demo` 的 `SyntheticModel` 附带合成 `usage_metadata`，并支持通过 `FVA_DEMO_STEP_DELAY`（秒）模拟推进延时，用于界面联调演示，不代表真实模型用量。

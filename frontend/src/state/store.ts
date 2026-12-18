@@ -1,4 +1,6 @@
 import type {
+  AgentStage,
+  AgentStep,
   AnalysisState,
   Condition,
   ConditionStatus,
@@ -10,6 +12,8 @@ import type {
   Mode,
   Report,
   ReportsSnapshot,
+  SampleProgress,
+  StepRecord,
   TaskStatus,
   TaskView,
   TraceEntry,
@@ -27,10 +31,13 @@ export interface SampleState {
   prediction: 0 | 1 | null;
   reason: string | null;
   failure: Failure | null;
+  progress: SampleProgress;
 }
 
 export interface TaskState {
   taskId: string | null;
+  startedAt: number | null;
+  finishedAt: number | null;
   /** 已应用的最后一个事件序号；比它旧的事件与快照一律忽略。 */
   seq: number;
   status: TaskStatus | "idle";
@@ -57,6 +64,11 @@ export type TaskAction =
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function timestampMs(value: string | null | undefined): number | null {
+  const time = Date.parse(value ?? "");
+  return Number.isFinite(time) ? time : null;
 }
 
 function asString(value: unknown, fallback = ""): string {
@@ -193,6 +205,112 @@ function toFailures(value: unknown): Failure[] {
   return result;
 }
 
+const AGENT_STAGES: readonly AgentStage[] = [
+  "prep",
+  "locate",
+  "reason",
+  "recall",
+  "probe",
+  "assess",
+  "verdict",
+];
+
+function asFiniteInt(value: unknown, fallback = 0): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
+}
+
+function asNullableToken(value: unknown): number | null {
+  if (value === null) {
+    return null;
+  }
+  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : null;
+}
+
+function toAgentStep(value: unknown): AgentStep | null {
+  if (!isRecord(value) || typeof value.stage !== "string") {
+    return null;
+  }
+  if (!AGENT_STAGES.includes(value.stage as AgentStage)) {
+    return null;
+  }
+  return {
+    stage: value.stage as AgentStage,
+    tool: typeof value.tool === "string" ? value.tool : null,
+    arguments: isRecord(value.arguments) ? value.arguments : {},
+    model_call: asFiniteInt(value.model_call, 0),
+    max_model_calls: asFiniteInt(value.max_model_calls, 0),
+    tool_calls: asFiniteInt(value.tool_calls, 0),
+    max_tool_calls: asFiniteInt(value.max_tool_calls, 0),
+  };
+}
+
+function toStepRecord(value: unknown): StepRecord | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const step = toAgentStep(value);
+  if (step === null) {
+    return null;
+  }
+  return {
+    ...step,
+    timestamp: asString(value.timestamp),
+  };
+}
+
+function toSampleProgress(value: unknown): SampleProgress | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const idx = asIdx(value.idx);
+  if (idx === null) {
+    return null;
+  }
+  const stageCounts: Record<string, number> = {};
+  if (isRecord(value.stage_counts)) {
+    for (const [k, v] of Object.entries(value.stage_counts)) {
+      if (typeof v === "number" && Number.isFinite(v)) {
+        stageCounts[k] = Math.trunc(v);
+      }
+    }
+  }
+  const recentSteps: StepRecord[] = [];
+  if (Array.isArray(value.recent_steps)) {
+    for (const item of value.recent_steps) {
+      const record = toStepRecord(item);
+      if (record !== null) {
+        recentSteps.push(record);
+      }
+    }
+  }
+  return {
+    idx,
+    input_tokens: value.input_tokens === undefined ? 0 : asNullableToken(value.input_tokens),
+    output_tokens: value.output_tokens === undefined ? 0 : asNullableToken(value.output_tokens),
+    cache_read_tokens:
+      value.cache_read_tokens === undefined ? 0 : asNullableToken(value.cache_read_tokens),
+    model_calls: asFiniteInt(value.model_calls, 0),
+    started_at: typeof value.started_at === "string" ? value.started_at : null,
+    last_step: toStepRecord(value.last_step),
+    stage_counts: stageCounts,
+    recent_steps: recentSteps.slice(-6),
+  };
+}
+
+export function createEmptyProgress(idx: Idx): SampleProgress {
+  return {
+    idx,
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_tokens: 0,
+    model_calls: 0,
+    started_at: null,
+    last_step: null,
+    stage_counts: {},
+    recent_steps: [],
+  };
+}
+
 export function emptyAnalysis(): AnalysisState {
   return { hypotheses: [], conditions: [], evidence: [], trace: [] };
 }
@@ -219,6 +337,8 @@ function mergeById<T extends { id: string }>(previous: T[], changes: T[]): T[] {
 export function createInitialTaskState(): TaskState {
   return {
     taskId: null,
+    startedAt: null,
+    finishedAt: null,
     seq: 0,
     status: "idle",
     mode: null,
@@ -240,6 +360,7 @@ function createSample(idx: Idx, status: SampleStatus): SampleState {
     prediction: null,
     reason: null,
     failure: null,
+    progress: createEmptyProgress(idx),
   };
 }
 
@@ -324,6 +445,7 @@ function applySnapshot(state: TaskState, snapshot: ReportsSnapshot): TaskState {
       prediction: report.prediction,
       reason: report.reason,
       failure: null,
+      progress: createEmptyProgress(report.idx),
     });
   }
   for (const active of snapshot.active_samples) {
@@ -344,9 +466,26 @@ function applySnapshot(state: TaskState, snapshot: ReportsSnapshot): TaskState {
       push({ ...createSample(failure.idx, "failed"), failure });
     }
   }
+  if (Array.isArray(snapshot.progress)) {
+    for (const rawProgress of snapshot.progress) {
+      const progress = toSampleProgress(rawProgress);
+      if (progress === null) {
+        continue;
+      }
+      const key = idxKey(progress.idx);
+      const sample = samples[key];
+      if (sample) {
+        samples[key] = { ...sample, progress };
+      } else {
+        push({ ...createSample(progress.idx, "running"), progress });
+      }
+    }
+  }
   return {
     ...state,
     taskId: snapshot.task_id,
+    startedAt: timestampMs(snapshot.started_at) ?? state.startedAt,
+    finishedAt: timestampMs(snapshot.finished_at) ?? state.finishedAt,
     seq: snapshot.seq,
     samples,
     order,
@@ -412,7 +551,12 @@ function applyEvent(state: TaskState, event: EventEnvelope): TaskState {
     // 重连重放或重复推送：同一个任务内序号单调递增。
     return state;
   }
-  const base: TaskState = { ...state, taskId: event.task_id, seq: event.seq };
+  const base: TaskState = {
+    ...state,
+    taskId: event.task_id,
+    startedAt: state.startedAt ?? timestampMs(event.timestamp),
+    seq: event.seq,
+  };
   const payload = isRecord(event.payload) ? event.payload : {};
 
   switch (event.type) {
@@ -428,7 +572,7 @@ function applyEvent(state: TaskState, event: EventEnvelope): TaskState {
     case "task_completed": {
       const status = asString(payload.status);
       const next = status === "completed" || status === "failed" ? status : base.status;
-      return { ...base, status: next, connection: "closed" };
+      return { ...base, status: next, finishedAt: timestampMs(event.timestamp), connection: "closed" };
     }
 
     case "condition_update": {
@@ -479,6 +623,75 @@ function applyEvent(state: TaskState, event: EventEnvelope): TaskState {
       };
     }
 
+    case "model_usage": {
+      const idx = asIdx(event.idx);
+      if (idx === null) {
+        return base;
+      }
+      const { samples, order, key } = withSample(base, idx);
+      const current = samples[key];
+      const prev = current.progress;
+      const addToken = (cur: number | null, delta: unknown): number | null => {
+        if (cur === null || typeof delta !== "number" || !Number.isFinite(delta)) {
+          return null;
+        }
+        return cur + Math.trunc(delta);
+      };
+      return {
+        ...base,
+        samples: {
+          ...samples,
+          [key]: {
+            ...current,
+            progress: {
+              ...prev,
+              input_tokens: addToken(prev.input_tokens, payload.input_tokens),
+              output_tokens: addToken(prev.output_tokens, payload.output_tokens),
+              cache_read_tokens: addToken(prev.cache_read_tokens, payload.cache_read_tokens),
+              model_calls: prev.model_calls + 1,
+            },
+          },
+        },
+        order,
+      };
+    }
+
+    case "agent_step": {
+      const idx = asIdx(event.idx);
+      if (idx === null) {
+        return base;
+      }
+      const step = toAgentStep(payload);
+      if (step === null) {
+        return base;
+      }
+      const { samples, order, key } = withSample(base, idx);
+      const current = samples[key];
+      const prev = current.progress;
+      const ts = asString(event.timestamp, new Date().toISOString());
+      const record: StepRecord = { ...step, timestamp: ts };
+      return {
+        ...base,
+        samples: {
+          ...samples,
+          [key]: {
+            ...current,
+            progress: {
+              ...prev,
+              started_at: prev.started_at ?? ts,
+              last_step: record,
+              stage_counts: {
+                ...prev.stage_counts,
+                [step.stage]: (prev.stage_counts[step.stage] ?? 0) + 1,
+              },
+              recent_steps: [...prev.recent_steps, record].slice(-6),
+            },
+          },
+        },
+        order,
+      };
+    }
+
     case "sample_completed": {
       const report = payload.report;
       if (!isRecord(report)) {
@@ -494,6 +707,7 @@ function applyEvent(state: TaskState, event: EventEnvelope): TaskState {
       }
       const analysis = toAnalysis(report);
       const { samples, order, key } = withSample(base, idx);
+      const current = samples[key];
       return {
         ...base,
         samples: {
@@ -505,6 +719,7 @@ function applyEvent(state: TaskState, event: EventEnvelope): TaskState {
             prediction,
             reason: asString(report.reason),
             failure: null,
+            progress: current ? current.progress : createEmptyProgress(idx),
           },
         },
         order,
@@ -563,6 +778,35 @@ export function taskProgress(state: TaskState): TaskProgress {
     }
   }
   return { total: state.total, completed, failed, running };
+}
+
+export interface UsageSummary {
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  model_calls: number;
+}
+
+export function taskUsage(state: TaskState): UsageSummary {
+  let input: number | null = 0;
+  let output: number | null = 0;
+  let cache: number | null = 0;
+  let modelCalls = 0;
+  for (const sample of sampleList(state)) {
+    const p = sample.progress;
+    modelCalls += p.model_calls;
+    if (p.model_calls > 0) {
+      input = input === null || p.input_tokens === null ? null : input + p.input_tokens;
+      output = output === null || p.output_tokens === null ? null : output + p.output_tokens;
+      cache = cache === null || p.cache_read_tokens === null ? null : cache + p.cache_read_tokens;
+    }
+  }
+  return {
+    input_tokens: input,
+    output_tokens: output,
+    cache_read_tokens: cache,
+    model_calls: modelCalls,
+  };
 }
 
 export function findEvidence(sample: SampleState, evidenceId: string): Evidence | undefined {

@@ -102,17 +102,21 @@ Web 单样本输入函数与修复提交链接，明确选择“该提交”或�
 
 ## 6. SSE 事件
 
-事件类型为 `task_status`、`retrieval`、`repository_read`、`condition_update`、`sample_completed`、`error`、`task_completed`。SSE 的 `event` 为类型，`data` 为 JSON。
+事件类型为 `task_status`、`retrieval`、`repository_read`、`condition_update`、`model_usage`、`agent_step`、`sample_completed`、`error`、`task_completed`。SSE 的 `event` 为类型，`data` 为 JSON。
 
 公共字段：`task_id`、`seq`、`timestamp`、`type`、`payload`；样本事件含 `idx`。`seq` 在任务内递增，SSE 的 `id` 使用该序号。
 
-报告接口返回 `{task_id, seq, reports, active_samples, failed_samples, failures}`，是截至 `seq` 的一致状态快照。`reports` 为成功完成的完整报告；`active_samples` 包含运行中样本的 `idx`、当前 `hypotheses/conditions/evidence/trace`，尚无最终 `prediction`。`failed_samples` 保留失败或中断样本最后的部分分析，结构与 `active_samples` 相同，失败原因在 `failures` 中按原类型 `idx` 关联。UI 收到 `error` 时将对应样本从运行中移到失败状态，保留已有分析。任务仍可查询期间，事件接口支持 `after_seq`（首次连接默认 0）或 `Last-Event-ID`，先重放该序号之后的事件，再连续推送新事件；两者同时提供时以 `after_seq` 为准。
+报告接口返回 `{task_id, seq, started_at, finished_at, reports, active_samples, failed_samples, failures, progress}`，是截至 `seq` 的一致状态快照。顶层 `started_at` 取入队事件时间，`finished_at` 取 `task_completed` 事件时间，未结束时为 `null`。时间使用 UTC。
+
+`reports` 为成功完成的完整报告；`active_samples` 包含运行中样本的 `idx`、当前 `hypotheses/conditions/evidence/trace`，尚无最终 `prediction`。`failed_samples` 保留失败或中断样本最后的部分分析，结构与 `active_samples` 相同，失败原因在 `failures` 中按原类型 `idx` 关联。`progress` 为各样本的遥测累计数组（`SampleProgress`），包含 `idx`、`input_tokens`、`output_tokens`、`cache_read_tokens`、`model_calls`、`started_at`、`last_step`、`stage_counts` 及最近 6 条 `recent_steps`，刷新或重连时用于恢复实时 token 累计与阶段剖面。UI 收到 `error` 时将对应样本从运行中移到失败状态，保留已有分析。任务仍可查询期间，事件接口支持 `after_seq`（首次连接默认 0）或 `Last-Event-ID`，先重放该序号之后的事件，再连续推送新事件；两者同时提供时以 `after_seq` 为准。
 
 初次加载或重连时，UI 读取报告快照，再从其 `seq` 订阅事件。UI 只应用比本地已应用序号更新的事件；迟到且 `seq` 更小的快照不覆盖当前状态。这样可恢复进行中的分析，并避免重连时回滚状态。
 
 - 检索事件：查询、案例标识和来源摘要。
 - 仓库事件：工具、参数、路径/行号和结果摘要。
 - 条件事件：本次变化的 `hypotheses`、`conditions` 和所引用的 `evidence` 项；UI 先按 `task_id`、原类型的 `idx` 定位样本，再在各列表内按 `id` 更新。不同样本可使用相同局部 ID，整数 `1` 与字符串 `"1"` 不合并。
+- 模型用量事件（`model_usage`）：每次模型调用成功后推送本次增量 `{input_tokens, output_tokens, cache_read_tokens, model_call}`。服务端未上报对应字段时取 `null`（不计作 0）。
+- 阶段进度事件（`agent_step`）：用于 UI 过程可视化的只读进度信号，不进入模型上下文。在快照准备、定位函数、每次模型推理及每次工具执行前推送 `{stage, tool, arguments, model_call, max_model_calls, tool_calls, max_tool_calls}`，其中 `stage` 为 `prep | locate | reason | recall | probe | assess | verdict`。
 - 完成/错误事件：报告关联或失败原因。
 
 展示操作、证据与判断摘要。最终报告提供完整状态，供界面重新加载。
@@ -129,8 +133,8 @@ Web 单样本输入函数与修复提交链接，明确选择“该提交”或�
 
 ## 8. 实验配置与测量
 
-#5 提供函数基线、课程基础方案和条件方案三种实验配置，#7 通过创建任务时的 `mode` 选择，并核对响应中的实际模式。正式 Web/Bot 使用 `conditions`。
+#5 支持函数基线、课程基础方案和条件方案三种模式。#7 按已有实验的实际模式和运行配置分组复核。正式 Web/Bot 使用 `conditions`。
 
-每次运行记录模式、模型与解码设置、数据/索引版本、运行预算、工具调用次数、token 用量、耗时和执行状态。服务未返回的用量标为缺失。进程中断后无法恢复的调用次数和耗时为 `null`，未开始的排队样本这些值为 0，不将未知成本计作 0。工具次数包含函数定位和检索/仓库操作，不含 `update_conditions/finish` 控制调用；全部模型轮次仍受模型调用预算约束。测量信息单独保存，课程导出保持两字段格式。
+每次运行记录模式、模型与解码设置、数据/索引版本、运行预算、工具调用次数、token 用量（`input_tokens`、`output_tokens`、`cache_read_tokens`）、耗时和执行状态。服务未返回的用量标为缺失（`null`）。进程中断后无法恢复的调用次数和耗时为 `null`，未开始的排队样本这些值为 0，不将未知成本计作 0。工具次数包含函数定位和检索/仓库操作，不含 `update_conditions/finish` 控制调用；全部模型轮次仍受模型调用预算约束。测量信息单独保存，课程导出保持两字段格式。
 
 `Runner` 提供只读使用的 `config: RunConfig`。配置对象不可变，装配 `Services` 时须与运行器配置相同，API 也校验返回的测量配置。API 的 `elapsed_seconds` 从样本取得并发执行名额开始计时，包含准备和分析，成功/失败采用相同口径；不计排队、结果持久化及导出耗时。单独调用 `AgentRunner.run` 的计时只覆盖分析阶段。

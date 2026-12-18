@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from app.diagnostics import log_failure
 from app.schemas.models import (
+    AgentStage,
     AnalysisState,
     CodeEvidence,
     Condition,
@@ -350,8 +351,9 @@ class AgentRunner:
     ) -> tuple[Report, Measurement]:
         started = time.monotonic()
         model_calls = tool_calls = 0
-        input_tokens = output_tokens = 0
+        input_tokens = output_tokens = cache_read_tokens = 0
         token_usage_complete = True
+        cache_usage_complete = True
         analysis = AnalysisState()
         prediction: int | None = None
         reason: str | None = None
@@ -372,8 +374,29 @@ class AgentRunner:
                 tool_calls=tool_calls,
                 input_tokens=input_tokens if token_usage_complete else None,
                 output_tokens=output_tokens if token_usage_complete else None,
+                cache_read_tokens=(
+                    cache_read_tokens if token_usage_complete and cache_usage_complete else None
+                ),
                 elapsed_seconds=time.monotonic() - started,
                 status=status,
+            )
+
+        async def emit_step(
+            stage: AgentStage,
+            tool: str | None = None,
+            arguments: dict[str, Any] | None = None,
+        ) -> None:
+            await emit(
+                "agent_step",
+                {
+                    "stage": stage,
+                    "tool": tool,
+                    "arguments": arguments or {},
+                    "model_call": model_calls,
+                    "max_model_calls": self.config.max_model_calls,
+                    "tool_calls": tool_calls,
+                    "max_tool_calls": self.config.max_tool_calls,
+                },
             )
 
         def register_code(location: Any) -> CodeEvidence:
@@ -798,13 +821,15 @@ class AgentRunner:
             raise ValueError(f"unknown tool: {tool_name}")
 
         async def execute() -> Report:
-            nonlocal model_calls, tool_calls, input_tokens, output_tokens, token_usage_complete
+            nonlocal model_calls, tool_calls, input_tokens, output_tokens
+            nonlocal cache_read_tokens, token_usage_complete, cache_usage_complete
             if mode != "function_only":
                 if self.retriever is None:
                     raise AnalysisError("tool_unavailable", "historical retriever is unavailable")
                 if self.config.max_tool_calls < 1:
                     raise AnalysisError("budget_exhausted", "tool call budget exhausted")
                 tool_calls += 1
+                await emit_step("locate", "locate_function")
                 previous_ids = {e.id for e in analysis.evidence}
                 location = await invoke_adapter(
                     self.repository.locate_function(sample.snapshot_ref, sample.func)
@@ -917,10 +942,12 @@ class AgentRunner:
                 return json.dumps(data, ensure_ascii=False)
 
             async def model_node(state: _GraphState) -> _GraphState:
-                nonlocal model_calls, input_tokens, output_tokens, token_usage_complete
+                nonlocal model_calls, input_tokens, output_tokens
+                nonlocal cache_read_tokens, token_usage_complete, cache_usage_complete
                 if model_calls >= self.config.max_model_calls:
                     raise AnalysisError("budget_exhausted", "model call budget exhausted")
                 model_calls += 1
+                await emit_step("reason")
                 active_model = (
                     finish_only_model
                     if finish_only_model is not None and model_calls == self.config.max_model_calls
@@ -930,22 +957,56 @@ class AgentRunner:
                     response = await active_model.ainvoke(state["messages"])
                 except asyncio.CancelledError:
                     token_usage_complete = False
+                    cache_usage_complete = False
                     raise
                 except IntegrationError:
                     token_usage_complete = False
+                    cache_usage_complete = False
                     raise
                 except Exception as exc:
                     token_usage_complete = False
+                    cache_usage_complete = False
                     log_failure(logger, "model_invocation", exc, idx=sample.idx)
                     raise AnalysisError("model_failed", "model invocation failed") from exc
                 usage = response.usage_metadata if isinstance(response, AIMessage) else None
-                if usage is None or not all(
-                    key in usage for key in ("input_tokens", "output_tokens")
+                if (
+                    usage is None
+                    or not all(key in usage for key in ("input_tokens", "output_tokens"))
+                    or type(usage["input_tokens"]) is not int
+                    or type(usage["output_tokens"]) is not int
                 ):
                     token_usage_complete = False
+                    cache_usage_complete = False
+                    await emit(
+                        "model_usage",
+                        {
+                            "input_tokens": None,
+                            "output_tokens": None,
+                            "cache_read_tokens": None,
+                            "model_call": model_calls,
+                        },
+                    )
                 else:
-                    input_tokens += usage["input_tokens"]
-                    output_tokens += usage["output_tokens"]
+                    in_tok = usage["input_tokens"]
+                    out_tok = usage["output_tokens"]
+                    input_tokens += in_tok
+                    output_tokens += out_tok
+                    details = usage.get("input_token_details")
+                    cache = details.get("cache_read") if isinstance(details, dict) else None
+                    if type(cache) is not int:
+                        cache_usage_complete = False
+                        cache = None
+                    else:
+                        cache_read_tokens += cache
+                    await emit(
+                        "model_usage",
+                        {
+                            "input_tokens": in_tok,
+                            "output_tokens": out_tok,
+                            "cache_read_tokens": cache,
+                            "model_call": model_calls,
+                        },
+                    )
                 if not isinstance(response, AIMessage) or len(response.tool_calls) != 1:
                     if (
                         is_live_llm
@@ -987,6 +1048,22 @@ class AgentRunner:
                     if tool_calls >= self.config.max_tool_calls:
                         raise AnalysisError("budget_exhausted", "tool call budget exhausted")
                     tool_calls += 1
+                stage_map: dict[str, AgentStage] = {
+                    "search_cases": "recall",
+                    "search_code": "probe",
+                    "read_file": "probe",
+                    "find_symbol": "probe",
+                    "update_conditions": "assess",
+                    "finish": "verdict",
+                }
+                stage = stage_map.get(call["name"])
+                if stage is not None:
+                    step_args = (
+                        call["args"]
+                        if stage in {"recall", "probe"} and isinstance(call.get("args"), dict)
+                        else {}
+                    )
+                    await emit_step(stage, call["name"], step_args)
                 try:
                     raw_result = await record_tool(call["name"], call["args"])
                     result = (

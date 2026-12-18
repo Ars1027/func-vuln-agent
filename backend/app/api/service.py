@@ -21,6 +21,7 @@ from app.api import discussion
 from app.diagnostics import log_failure
 from app.schemas.models import (
     ActiveSample,
+    AgentStep,
     CourseSample,
     DetectionInput,
     DetectionRequest,
@@ -31,7 +32,9 @@ from app.schemas.models import (
     Report,
     ReportsSnapshot,
     RunConfig,
+    SampleProgress,
     SnapshotRequest,
+    StepRecord,
     TaskView,
     TraceEntry,
     idx_key,
@@ -82,6 +85,7 @@ class TaskStore:
                 idx_json TEXT NOT NULL, kind TEXT NOT NULL, input_json TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'queued', report_json TEXT,
                 failure_json TEXT, active_json TEXT, measurement_json TEXT,
+                progress_json TEXT,
                 PRIMARY KEY (task_id, position)
             );
             CREATE TABLE IF NOT EXISTS prepared_sources (
@@ -93,6 +97,10 @@ class TaskStore:
                 event_json TEXT NOT NULL, PRIMARY KEY (task_id, seq)
             );
         """)
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(inputs)").fetchall()}
+        if "progress_json" not in columns:
+            with self.db:
+                self.db.execute("ALTER TABLE inputs ADD COLUMN progress_json TEXT")
         self.config = config
         self.subscribers: dict[str, set[asyncio.Event]] = {}
 
@@ -199,10 +207,43 @@ class TaskStore:
 
     def append_analysis(self, task_id: str, position: int, event_type: str, payload: dict) -> None:
         row = self.db.execute(
-            "SELECT idx_json, active_json FROM inputs WHERE task_id = ? AND position = ?",
+            "SELECT idx_json, active_json, progress_json FROM inputs "
+            "WHERE task_id = ? AND position = ?",
             (task_id, position),
         ).fetchone()
         idx = json.loads(row["idx_json"])
+        if event_type in {"model_usage", "agent_step"}:
+            progress = (
+                SampleProgress.model_validate_json(row["progress_json"])
+                if row["progress_json"] is not None
+                else SampleProgress(idx=idx)
+            )
+            if event_type == "model_usage":
+                progress.model_calls += 1
+                for field in ("input_tokens", "output_tokens", "cache_read_tokens"):
+                    current_val = getattr(progress, field)
+                    delta = payload.get(field)
+                    if current_val is None or type(delta) is not int:
+                        setattr(progress, field, None)
+                    else:
+                        setattr(progress, field, current_val + delta)
+            else:
+                step = AgentStep.model_validate(payload)
+                timestamp = datetime.now(UTC).isoformat()
+                record = StepRecord(**step.model_dump(), timestamp=timestamp)
+                if progress.started_at is None:
+                    progress.started_at = timestamp
+                progress.last_step = record
+                progress.stage_counts[step.stage] = progress.stage_counts.get(step.stage, 0) + 1
+                progress.recent_steps = [*progress.recent_steps, record][-6:]
+            with self.db:
+                self.db.execute(
+                    "UPDATE inputs SET progress_json = ? WHERE task_id = ? AND position = ?",
+                    (_model_dump(progress), task_id, position),
+                )
+                self._event(task_id, event_type, payload, idx)
+            self._notify(task_id)
+            return
         active = json.loads(row["active_json"])
         if event_type == "condition_update":
             for key in ("hypotheses", "conditions", "evidence"):
@@ -344,13 +385,24 @@ class TaskStore:
         with self.db:
             task = self._task(task_id)
             rows = self.db.execute(
-                "SELECT status, report_json, failure_json, active_json FROM inputs "
+                "SELECT status, report_json, failure_json, active_json, progress_json FROM inputs "
                 "WHERE task_id = ? ORDER BY position",
                 (task_id,),
             ).fetchall()
+            # 取任务入队和结束事件的原始时间，刷新时无需回放整个事件流。
+            end_seq = task["seq"] if task["status"] in {"completed", "failed"} else None
+            times = {
+                row["seq"]: json.loads(row["event_json"])["timestamp"]
+                for row in self.db.execute(
+                    "SELECT seq, event_json FROM events WHERE task_id = ? AND seq IN (1, ?)",
+                    (task_id, end_seq),
+                )
+            }
             return ReportsSnapshot(
                 task_id=task_id,
                 seq=task["seq"],
+                started_at=times.get(1),
+                finished_at=times.get(end_seq),
                 reports=[
                     Report.model_validate_json(row["report_json"])
                     for row in rows
@@ -370,6 +422,11 @@ class TaskStore:
                     Failure.model_validate_json(row["failure_json"])
                     for row in rows
                     if row["failure_json"] is not None
+                ],
+                progress=[
+                    SampleProgress.model_validate_json(row["progress_json"])
+                    for row in rows
+                    if row["progress_json"] is not None
                 ],
             )
 
@@ -497,6 +554,19 @@ def create_app(
                 store.append_analysis(task_id, position, event_type, payload)
 
             try:
+                if kind in {"course", "snapshot"}:
+                    await emit(
+                        "agent_step",
+                        {
+                            "stage": "prep",
+                            "tool": None,
+                            "arguments": {},
+                            "model_call": 0,
+                            "max_model_calls": services.config.max_model_calls,
+                            "tool_calls": 0,
+                            "max_tool_calls": services.config.max_tool_calls,
+                        },
+                    )
                 if kind == "course":
                     async with asyncio.timeout(services.config.timeout_seconds):
                         sample = await services.preparation.prepare_course(input_value)

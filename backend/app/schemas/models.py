@@ -21,10 +21,13 @@ EventType = Literal[
     "retrieval",
     "repository_read",
     "condition_update",
+    "model_usage",
+    "agent_step",
     "sample_completed",
     "error",
     "task_completed",
 ]
+AgentStage = Literal["prep", "locate", "reason", "recall", "probe", "assess", "verdict"]
 NonEmpty = Annotated[str, Field(min_length=1)]
 Prediction = Annotated[StrictInt, Field(ge=0, le=1)]
 
@@ -189,6 +192,32 @@ class RunConfig(Contract):
     prompt_version: str = "conditions-v3"
 
 
+class AgentStep(BaseModel):
+    stage: AgentStage
+    tool: str | None = None
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    model_call: int = 0
+    max_model_calls: int = 0
+    tool_calls: int = 0
+    max_tool_calls: int = 0
+
+
+class StepRecord(AgentStep):
+    timestamp: str
+
+
+class SampleProgress(BaseModel):
+    idx: Idx
+    input_tokens: int | None = 0
+    output_tokens: int | None = 0
+    cache_read_tokens: int | None = 0
+    model_calls: int = 0
+    started_at: str | None = None
+    last_step: StepRecord | None = None
+    stage_counts: dict[str, int] = Field(default_factory=dict)
+    recent_steps: list[StepRecord] = Field(default_factory=list)
+
+
 class Measurement(Contract):
     idx: Idx
     mode: Mode
@@ -197,6 +226,7 @@ class Measurement(Contract):
     tool_calls: int | None = 0
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cache_read_tokens: int | None = None
     elapsed_seconds: float | None = 0
     status: Literal["completed", "failed"]
 
@@ -219,10 +249,13 @@ class Event(Contract):
 class ReportsSnapshot(Contract):
     task_id: str
     seq: int
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
     reports: list[Report] = Field(default_factory=list)
     active_samples: list[ActiveSample] = Field(default_factory=list)
     failed_samples: list[ActiveSample] = Field(default_factory=list)
     failures: list[Failure] = Field(default_factory=list)
+    progress: list[SampleProgress] = Field(default_factory=list)
 
 
 class TaskView(Contract):
