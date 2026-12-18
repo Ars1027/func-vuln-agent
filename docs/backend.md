@@ -96,7 +96,7 @@ uv run pytest -q
 
 自动验证使用合成材料与脚本模型，不调用付费 API。重点覆盖支持证据、反证、未知条件、跨函数上下文、错误与预算、会话隔离、SSE 断线恢复、批量部分失败及进程重启恢复。CI 在 Python 3.11 执行同一组检查。
 
-原版 conditions-v3 的完整课程评分和运行配置见 [FTS5 基线记录](../backend/app/rag/FTS5.md)。#7 按[实验范围](method.md#效果如何验证)复核思考强度、MiMo 函数基线及 DeepSeek 小样本结果。
+原版 conditions-v3（思考强度 high）的完整课程评分和运行配置见 [FTS5 基线记录](../backend/app/rag/FTS5.md)。#7 按[实验范围](method.md#效果如何验证)复核思考强度、MiMo 函数基线及 DeepSeek 小样本结果。
 
 ### Web 报告问答与模型配置
 
