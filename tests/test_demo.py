@@ -58,7 +58,11 @@ def test_offline_batch_runs_real_graph_and_api(tmp_path, mode):
         ]
         metrics = client.get(f"/api/tasks/{task_id}/measurements").json()["measurements"]
         assert len(metrics) == 3
-        assert all(m["input_tokens"] is None and m["output_tokens"] is None for m in metrics)
+        assert all(m["input_tokens"] > 0 and m["output_tokens"] > 0 for m in metrics)
+        if mode == "function_only":
+            assert all(m["cache_read_tokens"] == 0 for m in metrics)
+        else:
+            assert all(m["cache_read_tokens"] > 0 for m in metrics)
         assert all(m["mode"] == mode and m["status"] == "completed" for m in metrics)
         events = client.get(f"/api/tasks/{task_id}/events").text
         ids = [

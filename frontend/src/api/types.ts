@@ -23,9 +23,46 @@ export type EventType =
   | "retrieval"
   | "repository_read"
   | "condition_update"
+  | "model_usage"
+  | "agent_step"
   | "sample_completed"
   | "error"
   | "task_completed";
+
+export type AgentStage =
+  | "prep"
+  | "locate"
+  | "reason"
+  | "recall"
+  | "probe"
+  | "assess"
+  | "verdict";
+
+export interface AgentStep {
+  stage: AgentStage;
+  tool: string | null;
+  arguments: Record<string, unknown>;
+  model_call: number;
+  max_model_calls: number;
+  tool_calls: number;
+  max_tool_calls: number;
+}
+
+export interface StepRecord extends AgentStep {
+  timestamp: string;
+}
+
+export interface SampleProgress {
+  idx: Idx;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  model_calls: number;
+  started_at: string | null;
+  last_step: StepRecord | null;
+  stage_counts: Record<string, number>;
+  recent_steps: StepRecord[];
+}
 
 export type ConditionStatus = "supported" | "refuted" | "unknown";
 
@@ -137,17 +174,21 @@ export interface Measurement {
   tool_calls: number | null;
   input_tokens: number | null;
   output_tokens: number | null;
+  cache_read_tokens?: number | null;
   elapsed_seconds: number | null;
   status: "completed" | "failed";
 }
 
 export interface ReportsSnapshot {
   task_id: string;
+  started_at?: string | null;
+  finished_at?: string | null;
   seq: number;
   reports: Report[];
   active_samples: ActiveSample[];
   failed_samples: ActiveSample[];
   failures: Failure[];
+  progress?: SampleProgress[];
 }
 
 export interface TaskView {
@@ -182,6 +223,8 @@ export const EVENT_TYPES: readonly EventType[] = [
   "retrieval",
   "repository_read",
   "condition_update",
+  "model_usage",
+  "agent_step",
   "sample_completed",
   "error",
   "task_completed",

@@ -1,34 +1,34 @@
 import { useEffect, useState } from "react";
 
-const DEFAULT_TICK_MS = 200;
+const TICK_MS = 200;
 
 /**
  * 任务运行计时。
  *
- * `active` 为 true 时按 `tickMs` 刷新；一旦结束就停止刷新并冻结在最后一个读数，
+ * 运行中定时刷新，结束后优先使用服务端记录的终点，
  * 因此已完成任务的耗时文本是稳定的（不会因为重新渲染而跳动）。
  */
 export function useElapsed(
   startedAtMs: number | null,
   active: boolean,
-  tickMs: number = DEFAULT_TICK_MS,
+  finishedAtMs: number | null = null,
 ): number | null {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     // 状态切换时对齐一次读数，保证结束时拿到准确的终点。
     setNow(Date.now());
-    if (!active) {
+    if (!active || finishedAtMs !== null) {
       return;
     }
-    const id = window.setInterval(() => setNow(Date.now()), tickMs);
+    const id = window.setInterval(() => setNow(Date.now()), TICK_MS);
     return () => window.clearInterval(id);
-  }, [active, tickMs]);
+  }, [active, finishedAtMs]);
 
   if (startedAtMs === null) {
     return null;
   }
-  return Math.max(0, now - startedAtMs);
+  return Math.max(0, (finishedAtMs ?? now) - startedAtMs);
 }
 
 /** 把毫秒格式化成便于扫读的耗时文本。 */

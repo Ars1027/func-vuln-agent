@@ -13,8 +13,6 @@ export interface TaskStreamController {
   loadError: DisplayError | null;
   /** 导出失败的代码与说明，例如 409 result_incomplete。 */
   downloadError: DisplayError | null;
-  /** 本轮任务收到第一条事件的本地时间，用于运行计时；未收到事件时为 null。 */
-  startedAt: number | null;
   startTask: (view: TaskView) => void;
   reload: () => void;
   download: () => void;
@@ -30,9 +28,7 @@ export function useTaskStream(): TaskStreamController {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<DisplayError | null>(null);
   const [downloadError, setDownloadError] = useState<DisplayError | null>(null);
-  const [startedAt, setStartedAt] = useState<number | null>(null);
   const closeStream = useRef<(() => void) | null>(null);
-  const startedAtRef = useRef<number | null>(null);
   /** 每次连接自增；先发起但晚返回的请求不再改动状态，避免并发提交互相覆盖。 */
   const runId = useRef(0);
   /** 新下载、新任务或卸载会使上一下载请求失效。 */
@@ -41,21 +37,6 @@ export function useTaskStream(): TaskStreamController {
   const detach = useCallback(() => {
     closeStream.current?.();
     closeStream.current = null;
-  }, []);
-
-  // 计时起点取本地收到的第一条事件，避免与服务端时钟做减法。
-  const markStarted = useCallback(() => {
-    if (startedAtRef.current !== null) {
-      return;
-    }
-    const now = Date.now();
-    startedAtRef.current = now;
-    setStartedAt(now);
-  }, []);
-
-  const clearStarted = useCallback(() => {
-    startedAtRef.current = null;
-    setStartedAt(null);
   }, []);
 
   const connect = useCallback(
@@ -68,7 +49,6 @@ export function useTaskStream(): TaskStreamController {
         downloadId.current += 1;
         setDownloadError(null);
         dispatch({ type: "reset" });
-        clearStarted();
         // 先保存已受理的任务：随后读取快照或状态失败时 task_id 仍在，
         // 界面不会退回空状态，用户可以直接重试并续接到这个已经在跑的任务。
         dispatch({ type: "task_view", view: options.accepted });
@@ -101,7 +81,6 @@ export function useTaskStream(): TaskStreamController {
         dispatch({ type: "connection", connection: "connecting" });
         closeStream.current = subscribeTaskEvents(taskId, snapshot.seq, {
           onEvent: (event) => {
-            markStarted();
             dispatch({ type: "event", event });
           },
           onState: (next) =>
@@ -127,7 +106,7 @@ export function useTaskStream(): TaskStreamController {
         }
       }
     },
-    [clearStarted, detach, markStarted],
+    [detach],
   );
 
   useEffect(() => {
@@ -202,7 +181,6 @@ export function useTaskStream(): TaskStreamController {
     loading,
     loadError,
     downloadError,
-    startedAt,
     startTask,
     reload,
     download,

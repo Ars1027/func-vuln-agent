@@ -41,7 +41,7 @@
 
 ## 评测规则
 
-第 8 页说明测试集包含 150 对真实函数，共 300 条，已知字段为 `idx`、`commit_url`、`target`、`func`。字段具体类型及配对方式由 #1 与 #7 在数据接入时对照课程 `dataset/evaluate.py` 核对。
+第 8 页说明测试集包含 150 对真实函数，共 300 条，已知字段为 `idx`、`commit_url`、`target`、`func`。按课程 `dataset/evaluation.py` 的相邻顺序配对，使用整数 `idx` 匹配预测。复核结果见[课程评测与实验对照](evaluation.md)。
 
 第 9 页按每对的预测统计：
 

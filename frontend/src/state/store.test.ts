@@ -8,7 +8,14 @@ import type {
   ReportsSnapshot,
   TaskView,
 } from "../api/types";
-import { conditionsByHypothesis, createInitialTaskState, sampleList, taskProgress, taskReducer } from "./store";
+import {
+  conditionsByHypothesis,
+  createInitialTaskState,
+  sampleList,
+  taskProgress,
+  taskReducer,
+  taskUsage,
+} from "./store";
 
 function event(
   type: EventType,
@@ -106,6 +113,25 @@ describe("taskReducer 快照", () => {
     expect(next.samples["s:broken"].status).toBe("failed");
     expect(next.samples["s:broken"].failure?.code).toBe("model_failed");
     expect(taskProgress(next)).toEqual({ total: 3, completed: 1, failed: 1, running: 1 });
+  });
+
+  it("快照恢复任务起点，续接事件保留起点，结束后刷新还原同一耗时", () => {
+    const started_at = "2025-12-31T23:59:00Z";
+    const initial = taskReducer(createInitialTaskState(), {
+      type: "snapshot", snapshot: { ...snapshot, started_at },
+    });
+    expect(initial.startedAt).toBe(Date.parse(started_at));
+    expect(initial.finishedAt).toBeNull();
+    const done = event("task_completed", 9, { payload: { status: "completed" } });
+    const live = apply(initial, [event("task_status", 8, { payload: { status: "running" } }), done]);
+    expect(live.startedAt).toBe(initial.startedAt);
+    expect(live.finishedAt).toBe(Date.parse(done.timestamp));
+    const restored = taskReducer(createInitialTaskState(), {
+      type: "snapshot", snapshot: { ...snapshot, started_at, finished_at: done.timestamp, seq: 9 },
+    });
+    expect(restored.startedAt).toBe(live.startedAt);
+    expect(restored.finishedAt).toBe(live.finishedAt);
+    expect(taskReducer(restored, { type: "reset" }).startedAt).toBeNull();
   });
 
   it("迟到且更旧的快照不覆盖当前状态", () => {
@@ -348,5 +374,110 @@ describe("conditionsByHypothesis", () => {
     expect(groups[0].conditions.map((item) => item.id)).toEqual(["c1"]);
     expect(groups[1].hypothesis.id).toBe("h2");
     expect(groups[1].conditions.map((item) => item.id)).toEqual(["c2"]);
+  });
+});
+
+describe("实时遥测（model_usage / agent_step / snapshot.progress）", () => {
+  it("model_usage 累加 token 并在缺失时传播 null", () => {
+    let state = apply(createInitialTaskState(), [
+      event("model_usage", 1, {
+        idx: 1,
+        payload: { input_tokens: 1000, output_tokens: 50, cache_read_tokens: 800, model_call: 1 },
+      }),
+      event("model_usage", 2, {
+        idx: 1,
+        payload: { input_tokens: 500, output_tokens: 30, cache_read_tokens: 400, model_call: 2 },
+      }),
+      event("model_usage", 3, {
+        idx: "1",
+        payload: { input_tokens: 600, output_tokens: 40, cache_read_tokens: null, model_call: 1 },
+      }),
+    ]);
+
+    expect(state.samples["n:1"].progress).toMatchObject({
+      input_tokens: 1500,
+      output_tokens: 80,
+      cache_read_tokens: 1200,
+      model_calls: 2,
+    });
+    expect(state.samples["s:1"].progress.cache_read_tokens).toBeNull();
+    // 任意已调用样本 cache_read_tokens 为 null 时，任务总计传播 null
+    expect(taskUsage(state)).toEqual({
+      input_tokens: 2100,
+      output_tokens: 120,
+      cache_read_tokens: null,
+      model_calls: 3,
+    });
+  });
+
+  it("agent_step 统计阶段次数并把 recent_steps 限制在最近 6 条", () => {
+    const stages = ["prep", "locate", "reason", "recall", "reason", "probe", "reason", "verdict"];
+    const events = stages.map((stage, index) =>
+      event("agent_step", index + 1, {
+        idx: 1,
+        payload: {
+          stage,
+          tool: stage === "probe" ? "read_file" : null,
+          arguments: stage === "probe" ? { path: "src/a.c", start_line: 10, end_line: 20 } : {},
+          model_call: index,
+          max_model_calls: 16,
+          tool_calls: 1,
+          max_tool_calls: 32,
+        },
+      }),
+    );
+
+    const state = apply(createInitialTaskState(), events);
+    const p = state.samples["n:1"].progress;
+    expect(p.stage_counts.reason).toBe(3);
+    expect(p.last_step?.stage).toBe("verdict");
+    expect(p.recent_steps).toHaveLength(6);
+    expect(p.recent_steps.map((s) => s.stage)).toEqual(stages.slice(-6));
+    expect(p.started_at).toBe("2026-01-01T00:00:00Z");
+  });
+
+  it("snapshot.progress 能在刷新重连时恢复样本用量与步骤", () => {
+    const state = taskReducer(createInitialTaskState(), {
+      type: "snapshot",
+      snapshot: {
+        task_id: "task-1",
+        seq: 5,
+        reports: [],
+        active_samples: [{ idx: "a", hypotheses: [], conditions: [], evidence: [], trace: [] }],
+        failed_samples: [],
+        failures: [],
+        progress: [
+          {
+            idx: "a",
+            input_tokens: 2300,
+            output_tokens: 110,
+            cache_read_tokens: 1900,
+            model_calls: 3,
+            started_at: "2026-01-01T00:00:00Z",
+            last_step: {
+              stage: "probe",
+              tool: "search_code",
+              arguments: { query: "memcpy" },
+              model_call: 3,
+              max_model_calls: 16,
+              tool_calls: 2,
+              max_tool_calls: 32,
+              timestamp: "2026-01-01T00:00:04Z",
+            },
+            stage_counts: { locate: 1, reason: 3, probe: 1 },
+            recent_steps: [],
+          },
+        ],
+      },
+    });
+
+    expect(state.samples["s:a"].progress.input_tokens).toBe(2300);
+    expect(state.samples["s:a"].progress.last_step?.tool).toBe("search_code");
+    expect(taskUsage(state)).toEqual({
+      input_tokens: 2300,
+      output_tokens: 110,
+      cache_read_tokens: 1900,
+      model_calls: 3,
+    });
   });
 });

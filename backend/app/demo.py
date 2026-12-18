@@ -1,5 +1,6 @@
 """用于离线集成测试的合成样例，正式入口 app.main 的工厂不会使用此模块。"""
 
+import asyncio
 import json
 import os
 from collections.abc import Sequence
@@ -234,6 +235,13 @@ class SyntheticModel:
         plan.append(("finish", {"prediction": prediction, "reason": reason}))
         name, arguments = plan[self.step]
         self.step += 1
+        delay = float(os.getenv("FVA_DEMO_STEP_DELAY", "0") or 0)
+        if delay > 0:
+            await asyncio.sleep(delay)
+        # 合成 token 用量与缓存命中数据，仅用于演示实时仪表盘与剖面效果，不代表真实模型消耗。
+        input_tokens = 1200 + 600 * self.step
+        output_tokens = 90
+        cache_read = 0 if self.step == 1 else int(input_tokens * 0.85)
         return AIMessage(
             content="",
             tool_calls=[
@@ -243,6 +251,12 @@ class SyntheticModel:
                     "id": f"synthetic-{self.step}",
                 }
             ],
+            usage_metadata={
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": input_tokens + output_tokens,
+                "input_token_details": {"cache_read": cache_read},
+            },
         )
 
 

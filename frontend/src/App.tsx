@@ -1,13 +1,16 @@
 import { Moon, PanelLeftClose, PanelLeftOpen, Sun } from "lucide-react";
 import { useState } from "react";
 import type { Mode } from "./api/types";
+import { FlightProfile } from "./components/FlightProfile";
 import { InputPanel } from "./components/InputPanel";
 import { ResultPanel } from "./components/ResultPanel";
+import { TokenGauge } from "./components/TokenGauge";
 import { ElapsedTime } from "./components/ui/ElapsedTime";
 import { useElapsed } from "./hooks/useElapsed";
+import { useSelectedSample } from "./hooks/useSelectedSample";
 import { useTaskStream } from "./hooks/useTaskStream";
 import { useTheme } from "./hooks/useTheme";
-import { taskProgress } from "./state/store";
+import { taskProgress, taskUsage } from "./state/store";
 
 export default function App() {
   const [mode, setMode] = useState<Mode>("conditions");
@@ -18,15 +21,17 @@ export default function App() {
     loading,
     loadError,
     downloadError,
-    startedAt,
     startTask,
     reload,
     download,
     clearDownloadError,
   } = useTaskStream();
   const running = state.status === "queued" || state.status === "running";
-  const elapsed = useElapsed(startedAt, running);
+  const elapsed = useElapsed(state.startedAt, running, state.finishedAt);
   const progress = taskProgress(state);
+  const usage = taskUsage(state);
+  const { selectedKey, setSelectedKey } = useSelectedSample(state);
+  const selectedSample = selectedKey === null ? undefined : state.samples[selectedKey];
   return (
     <div className="console">
       <header className="mast">
@@ -84,16 +89,20 @@ export default function App() {
             <span>
               已处理 {progress.completed + progress.failed} / {progress.total}
             </span>
-            <ElapsedTime ms={elapsed} running={running} />
+            {state.status !== "idle" && <ElapsedTime ms={elapsed} running={running} />}
             <span>SEQ {state.seq}</span>
+            <TokenGauge usage={usage} selectedSample={selectedSample} />
           </>
         ) : (
           <span>SYSTEM STANDBY</span>
         )}
         <span className="strip-end">单版本快照审计 &nbsp; / &nbsp; C · C++</span>
       </div>
+      <FlightProfile key={state.taskId} hasTask={state.taskId !== null} sample={selectedSample} />
       <ResultPanel
         state={state}
+        selectedKey={selectedKey}
+        onSelectSample={setSelectedKey}
         loading={loading}
         loadError={loadError}
         downloadError={downloadError}

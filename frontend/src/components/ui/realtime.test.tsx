@@ -124,7 +124,7 @@ describe("useElapsed", () => {
   it("运行中按间隔刷新，结束后冻结在最后读数", () => {
     const start = Date.now();
     const { result, rerender } = renderHook(
-      ({ active }: { active: boolean }) => useElapsed(start, active, 200),
+      ({ active }: { active: boolean }) => useElapsed(start, active),
       { initialProps: { active: true } },
     );
 
@@ -142,8 +142,14 @@ describe("useElapsed", () => {
     expect(result.current).toBe(frozen);
   });
 
+  it("刷新已完成任务时按服务端起止时间显示耗时", () => {
+    const start = Date.now() - 600_000;
+    const { result } = renderHook(() => useElapsed(start, false, start + 45_000));
+    expect(result.current).toBe(45_000);
+  });
+
   it("没有起点时返回 null", () => {
-    const { result } = renderHook(() => useElapsed(null, true, 200));
+    const { result } = renderHook(() => useElapsed(null, true));
     expect(result.current).toBeNull();
   });
 
