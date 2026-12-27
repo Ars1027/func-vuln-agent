@@ -4,9 +4,9 @@
 | --- | --- |
 | 项目名称 | func-vuln-agent —— 面向 C/C++ 单函数的漏洞检测 Agent |
 | 代码仓库 | <https://github.com/Ars1027/func-vuln-agent> |
-| 报告基线 | `main @ 05020ea`（2026-12-19）+ 本次实验的模型网关/配额小补丁 |
+| 报告基线 | `main @ 05020ea`（2026-12-19）+ 未提交的实验本地改动（见 5.6）；本 PR 仅含两篇文档 |
 | 报告日期 | 2026-12-27 |
-| 全量实验 | 150 对（300 条）课程样本；`function_only`、`rag_context`、`conditions` 实跑 |
+| 全量实验 | 150 对（300 条）课程样本；本轮实跑 `function_only`、`rag_context`，`conditions` 复用 `docs/evaluation.md` 已有结果（未重跑） |
 
 ---
 
@@ -59,7 +59,7 @@ func-vuln-agent 是一个面向 C/C++ **单函数**的漏洞检测 Agent，服�
 ### 1.3 与本报告的关系
 
 团队已有文档 `docs/evaluation.md` 记录了早期全量实验（DeepSeek high 原版、max、MiMo、Dev30、RAG50、BGE 等）。本次工作：
-- 在本地 `data/test.jsonl`（课程 150 对，SHA-256 与文档记录一致）上**实际运行** `function_only` 与 `rag_context` 两组全量（各 300 样本）；
+- 在课程测试集（150 对；本地副本 `data/test.jsonl`，SHA-256 与文档记录一致）上**实际运行** `function_only` 与 `rag_context` 两组全量（各 300 样本）；
 - 按任务要求，`conditions` 行**复用** `docs/evaluation.md` 中 DeepSeek high（原版）的 150 对全量结果，不重跑；
 - 结果写入 `docs/ablation-full-results.md`，本报告为面向整个项目的汇总。
 
@@ -79,7 +79,7 @@ func-vuln-agent 是一个面向 C/C++ **单函数**的漏洞检测 Agent，服�
 | 300 条结果导出 `result.jsonl` | `CourseExporter` 按输入顺序输出仅 `idx`、`prediction` | `evaluation/__init__.py` |
 | 课程评分 | 调用课程 `evaluation.py`，统计 P-C/P-V/P-B/P-R 与 A–D | `evaluation/` |
 | 无网络搜索、无额外安全知识 | 工具集无网络搜索；RAG 仅课程历史数据；只按 `commit_url` 拉代码 | `agent/`、`rag/`、`repository/urls.py` |
-| 不向模型提供 diff 或另一版本 | 模型只见当前函数与快照；标签、配对、选版语义留在准备/评测层 | `repository/prepare.py` |
+| 不向模型提供 diff 或另一版本 | 模型只看当前函数、当前快照，以及启用 RAG 时检索到的课程历史案例；标签、配对、选版语义留在准备/评测层 | `repository/prepare.py` |
 
 ---
 
@@ -135,7 +135,7 @@ flowchart LR
 | 模式 | 模型可见 | 可用工具 | 用途 |
 | --- | --- | --- | --- |
 | `function_only` | 仅函数文本 `source_code` | 仅 `finish` | 函数基线，衡量无仓库信息的判断水平 |
-| `rag_context` | 函数 + 历史案例原文 | `search_cases`、`search_code`、`read_file`、`find_symbol`、`finish` | 课程基础方案 |
+| `rag_context` | 函数 + 检索到的历史案例 + 按需读取的当前快照代码 | `search_cases`、`search_code`、`read_file`、`find_symbol`、`finish` | 课程基础方案 |
 | `conditions`（默认） | 以上 + 提取出的成立/安全条件 + 假设/条件机制 | 以上全部 + `update_conditions` | 条件方案（方法改进） |
 
 三种模式共用同一 `AgentRunner` 与同一配置，仅由模式决定提示词与工具白名单。
@@ -159,7 +159,7 @@ flowchart LR
 
 ### 3.5 数据隔离与安全
 
-- **单版本隔离**：模型只见当前函数与快照；`DetectionInput` 不含 `target`、`commit_url`、`revision`。
+- **单版本隔离**：模型会看到当前函数、只读工具返回的当前快照代码，以及启用 RAG 时 `search_cases` 返回的课程历史案例（含案例附带的条件）；不向模型提供另一版本、Git 历史、diff、标签或修复说明。`DetectionInput` 不含 `target`、`commit_url`、`revision`。
 - **RAG 隔离**：只用课程历史数据建库；待测集不进索引；FTS5 按修复提交 SHA 在排序前排除同提交历史记录。
 - **提示词注入防线**：源码与检索内容放在 JSON 数据字段；测试验证其不能改变工具或输出规则。
 - **网络/文件边界**：commit URL 仅接受 https 固定形态与主机白名单，DNS 公网校验后固定解析地址；快照路径规范化并拒绝越界、`.git` 与跨平台歧义路径；读取前解析真实路径确认位于快照内。
@@ -174,15 +174,15 @@ flowchart LR
 - **图结构**：LangGraph `StateGraph`，`model` 节点要求恰好一个 `tool_call`，`tool` 节点执行后按 `finished` 条件边回到模型或结束。
 - **工具集**：`search_cases(query, limit)`、`search_code(query)`、`read_file(path, start_line, end_line)`、`find_symbol(symbol)`、`update_conditions(hypotheses, conditions)`（仅 conditions）、`finish(prediction, reason)`。
 - **证据管理**：运行时分配唯一证据 ID；代码证据按 `(path, start_line, end_line, content)` 去重，历史证据按 `case_id` 复用并校验来源/正文冲突；模型只能引用工具返回的 ID。`AnalysisState.valid_references` 校验条件引用假设与证据存在，且 `supported/refuted` 必须至少有一条**当前快照代码证据**。
-- **提示词版本**：默认 `conditions-v3`（可切 `conditions-v2`、`conditions-v3-cache`、`conditions-v4-cost` 做消融）。v3 要求假设写明决定性问题、`refuted` 说明反证覆盖范围，并在 `finish` 结论与已登记条件明显矛盾或缺少证据引用时，在原预算内做至多一次核对修正。
-- **预算与失败**：模型调用上限、工具调用上限、单样本超时、输出上限由 `RunConfig` 限制；工具失败/超时/格式错误/预算耗尽分别抛 `AnalysisError`，**不会补成 `prediction=0`**。
+- **提示词选择**：`function_only` 使用“仅函数文本、直接 `finish`”的专用提示词；`rag_context` 使用“可检索历史案例并读取当前代码、历史类比只提供问题线索”的专用提示词。这两条分支在 `_prompt` 中先于 `prompt_version` 返回，因此不随该配置变化。只有 `conditions` 模式使用版本化提示词：默认 `conditions-v3`，可切 `conditions-v2`、`conditions-v3-cache`、`conditions-v4-cost`；v3 的假设写明决定性问题、`refuted` 覆盖范围及 `finish` 矛盾/引用核对等规则也只适用于 conditions。
+- **预算与失败**：`RunConfig` 设置模型调用上限、工具调用上限和单样本超时，并把 `max_output_tokens` 作为 `max_tokens` 传给模型接口；调用次数与超时由 runner 控制，输出 token 是否被服务端严格限制取决于渠道（本轮 WorkBuddy 实测超过该值，见 5.6）。工具失败/超时/格式错误/预算耗尽分别抛 `AnalysisError`，**不会补成 `prediction=0`**。
 - **实时遥测**：每次模型调用成功后推送 `model_usage`（输入/输出/缓存 token）；各阶段推送只读 `agent_step`（prep/locate/reason/recall/probe/assess/verdict），不进入模型上下文。
 
 ### 4.2 版本快照与代码证据工具 `repository/`
 
 - **选版**：`prepare_course`：`target=1` → `parent`，`target=0` → `commit`；`prepare_snapshot` 用显式 `revision`。父提交只读 commit 头部；多父/根提交有独立错误码；准备阶段调用 `locate_function` 校验函数一致性。
 - **提交 URL**：仅 `https://<host>/<owner>/<repo>/commit/<sha>`（7–40 位 hex，可带 `.patch/.diff`），也兼容课程旧版 QEMU gitweb URL 映射到 GitHub 镜像；默认主机仅 `github.com`，可经 `FVA_REPOSITORY_HOSTS` 扩展；拒绝非 HTTPS、凭据/端口、IP 字面量、私网解析（防 SSRF），并以 `http.curloptResolve` 固定已验证地址（要求 Git ≥ 2.31）。
-- **快照**：裸镜像 + `ls-tree`/`cat-file --batch` 流式物化，不 checkout、不含 `.git`、不应用 `export-ignore`；跳过符号链接与子模块；`snapshot_ref = snap-<16hex>`（由仓库+commit 派生，不带标签语义）；元数据在树外。资源配额：单快照默认 256 MiB/20 万文件、镜像与快照各 2 GiB、全局条目 20 万（均可在本实验用环境变量调大）。
+- **快照**：裸镜像 + `ls-tree`/`cat-file --batch` 流式物化，不 checkout、不含 `.git`、不应用 `export-ignore`；跳过符号链接与子模块；`snapshot_ref = snap-<16hex>`（由仓库+commit 派生，不带标签语义）；元数据在树外。资源配额默认：单快照 256 MiB/20 万文件、镜像与快照各 2 GiB、全局条目 20 万。本实验在本地代码中放宽了这些限制及扫描上限；相关环境变量在已提交的 `main` 中不生效，见 5.6。
 - **安全**：禁用 Git 重定向/协议/凭据助手/钩子，清洗 `GIT_CONFIG_*` 等注入面；路径 `resolve()` 后校验位于快照内；拒绝 `.git`/`..`/尾随点空格等。
 - **三个只读工具**：
   - `search_code`：空白折叠的**字面量**搜索（大小写敏感，不剔除注释/字符串），返回完整行与 1 起始行号，默认最多 20 个不同位置，`scope` 说明匹配数、截断与跳过原因。
@@ -192,7 +192,7 @@ flowchart LR
 
 ### 4.3 历史案例 RAG `rag/`
 
-- **默认 FTS5**：`python -m app.rag.catalog build data/knowledge.jsonl storage/history.sqlite3` 对项目名、CVE、CWE、漏洞描述、提交说明建 FTS5；结果保留原始记录与行号；按项目/提交/文件/CVE/规范化函数声明分组，仅当组内恰有一条漏洞+一条修复记录时登记为配对（本次建库：7,578 条记录、7,574 唯一 idx、3,446 确认配对）。
+- **默认 FTS5**：`python -m app.rag.catalog build data/dataset/knowledge.jsonl storage/history.sqlite3`（课程约定路径）对项目名、CVE、CWE、漏洞描述、提交说明建 FTS5；结果保留原始记录与行号；按项目/提交/文件/CVE/规范化函数声明分组，仅当组内恰有一条漏洞+一条修复记录时登记为配对（本次建库：7,578 条记录、7,574 唯一 idx、3,446 确认配对）。
 - **排重**：`HistoricalRetriever(index, exclude_commit=修复提交SHA)` 在排序取前若干条前排除同提交历史记录；服务端对批量/快照准备自动记录来源并排除。
 - **可选 BGE+BM25**：`FVA_RAG_BACKEND=bge` 使用本地 `bge-small-en-v1.5` 模型；正文 400 token 分块（重叠 32），向量召回默认 20 条，候选内 BM25 重排（k1=1.2、b=0.75；C/C++ 标识符完整，中文按单字/双字切分）。启动时校验索引与版本，索引不热更新；每检索器 1 运行 + 4 等待异步任务。
 - **条件提取与复核**：`prepare` 默认保留空条件；`--annotations` 导入人工复核标注（`field` 仅 `func/cve_desc/commit_message`，安全条件仅 `func/commit_message`，逐字原文校验，每类最多 6 条）；未经复核的模型候选不入库；历史条件只是线索。
@@ -252,13 +252,14 @@ flowchart LR
 | 项 | 取值 |
 | --- | --- |
 | 数据集 | 课程 `test.jsonl`：150 对（300 条），SHA-256 `468950573987fab70cd97edd8b48b08b6b2163520c1746038b816cbd34f8f843` |
-| 历史库 | `data/knowledge.jsonl`（SHA-256 `1b2853c09ac10b5b60d8e995cbf4461b65414dcf90e0cc5086b788caeae1aaaa`）；FTS5 建库 7,578 条、3,446 确认配对 |
+| 运行基线 | `main @ 05020ea` + 未提交的本地实验改动（网关、配额与路径容错，见 5.6）；不能用本 PR 的干净基线直接复现 |
+| 历史库 | `knowledge.jsonl`（SHA-256 `1b2853c09ac10b5b60d8e995cbf4461b65414dcf90e0cc5086b788caeae1aaaa`）；FTS5 建库 7,578 条、3,446 确认配对 |
 | 模型 | `deepseek-v4.1-flash`（目录标注 V4.1-Flash-1214），思考强度 high；`temperature=0` 照配（思考模式下不生效） |
-| 提示词 | `conditions-v3` |
-| 预算 | 模型 28 次 / 工具 32 次 / 单样本 900 秒 / 输出 2048 tokens；`rag_context` 并发 2，`function_only` 并发 8 |
+| 提示词 | 本轮 `function_only`、`rag_context` 使用各自的模式专用提示词（不随 `prompt_version` 变化）；只有复用的 `conditions` 组使用 `conditions-v3` |
+| 预算 | 本轮两组：模型 28 次 / 工具 32 次 / 单样本 900 秒；请求 `max_output_tokens=2048`（实际 usage 超出，见 5.6）；`rag_context` 并发 2，`function_only` 并发 8 |
 | 选版 | `target=1` 父提交版本，`target=0` 修复提交版本 |
 | 提交入口 | `POST /api/batches`（function_only 用 `app.evaluation.function_only` ；rag_context 用 batches） |
-| 复用 | `conditions` 行取自 `docs/evaluation.md`（DeepSeek high 原版全量：`conditions-v3`、FTS5、28/32、300 秒、并发 2） |
+| 复用 | `conditions` 行取自 `docs/evaluation.md`（DeepSeek high 原版全量：`conditions-v3`、FTS5、28/32、基准 300 秒且其中 1 条延长到 600 秒、并发 2）；本轮未重跑 |
 
 
 ### 5.3 最终结果
@@ -285,6 +286,19 @@ flowchart LR
 - 误报 95 → 70（-25），漏报 37 → 39（+2）。
 - 逐对看，原 P-V（两版都报漏洞）的 88 对中有 21 对变成 P-C，是增益主要来源；原 P-B 的 30 对中有 12 对变为 P-C，另有 1 对变为 P-R（判反）；原 P-C 的 25 对中有 13 对保持 P-C，7 对退化为 P-V、5 对退化为 P-B。
 
+**典型改善与退化案例**（均来自本轮 `function_only → rag_context` 对照）：
+
+- **改善（P-V → P-C）**：课程 `test.jsonl` 第 29 对、`idx=195230`（target=1）与 `idx=222737`（target=0），函数 `pjmedia_rtcp_xr_rx_rtcp_xr`。`function_only` 预测 1/1，`rag_context` 预测 1/0。
+  - `function_only` 对修复版仍判 1，理由是只看函数时看到 `rtcp_xr->common.pt` 在 `size` 校验前被读取，且无法从调用方确认公共头长度有保证。
+  - `rag_context` 对修复版改判 0：其 `reason` 按 `pjmedia/include/pjmedia/rtcp_xr.h` 的 packed 结构体尺寸、逐块 `sizeof` 检查及 `pjmedia/src/pjmedia/rtcp.c` 的调用方长度约束，说明这些读取都在缓冲区边界内；漏洞版两组都判 1。
+  - 复核：在 `G2-accumulated-reports.json` 取 `idx=222737`，核对 `evidence` 中的 `pjmedia/src/pjmedia/rtcp_xr.c:409-639`、`pjmedia/include/pjmedia/rtcp_xr.h` 与 `pjmedia/src/pjmedia/rtcp.c` 条目；再对照 `G1-function_only/222737.json` 的 `reason` 与其 `prediction=1`。
+- **退化（P-C → P-B）**：课程 `test.jsonl` 第 103 对、`idx=196894`（target=1）与 `idx=247755`（target=0），函数 `InvertibleRWFunction::CalculateInverse`。`function_only` 预测 1/0，`rag_context` 预测 0/0（漏洞版由正确变为漏报）。
+  - `function_only` 对漏洞版判 1，理由指出盲化因子未约束 Jacobi 符号、两个平方根类可能泄露素因子；对修复版判 0，理由已识别该函数包含 CVE-2015-2141 的修复。
+  - `rag_context` 对漏洞版判 0，理由是盲化、CRT 与最终 `ApplyFunction(y) != x` 的复验足以排除问题；它仍对修复版判 0，没有把版本差异反映到漏洞版的判定上。
+  - 复核：在 `G2-accumulated-reports.json` 分别取 `idx=196894` 与 `idx=247755`，核对 `reason` 与 `evidence` 中的 `rw.cpp:124-158/164`、`config.h` 版本引用；再对照 `G1-function_only/196894.json` 与 `G1-function_only/247755.json` 的 `reason` 和 `prediction`。
+
+复核时按课程 `evaluation.py` 的相邻两条记录规则配对，`target=1` 为漏洞版、`target=0` 为修复版；预测从 `G1-function_only/result.jsonl`、`G2-rag_context/result.jsonl` 读取，测量值来自对应样本的 `measurement`。上述理由与证据位置是对留存报告的摘录，不是重新运行模型或人工重审代码后的新结论；两个案例只用于说明模型行为为何随上下文变化，总体效应仍以 150 对计数为准。
+
 ### 5.5 Q2：rag_context → conditions
 
 按表格数字：P-C 48 → 52（**+4 对**，32.0% → 34.7%）；P-V 63 → 35（-28）；P-B 32 → 53（+21）；P-R 7 → 10（+3）；误报 70 → 45（-25）；漏报 39 → 63（+24）。
@@ -294,19 +308,34 @@ flowchart LR
 
 ### 5.6 执行情况与成本
 
+下表只统计每条样本**最终成功**那次 `measurement`；失败/中断的尝试另列在后文，不计入前三行。
+
 | 组 | 完成 | 模型调用 | 工具调用 | 输入 tokens | 输出 tokens | 样本耗时之和 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `function_only` | 300/300 | 300 | 0 | 688,134 | 2,849,882 | 22,830.7 s |
 | `rag_context` | 300/300 | 6,885 | 6,556 | 103,551,645 | 9,665,235 | 132,579.1 s |
 
-- `function_only`：并发 8，墙钟约 50 分钟。
-- `rag_context`：并发 2；因 WorkBuddy 额度耗尽、快照存储配额、跨平台大小写路径冲突等分多轮续跑（run1–run9），累计墙钟约 36 小时；292/300 条测量含 token 数值（其余缺失）。
-- 过程中处理与容错（只影响快照物化/定位，不改提示词、工具语义与评分）：
-  - 提高快照存储配额（`FVA_STORAGE_MAX_BYTES` 80 GiB、`FVA_STORAGE_MAX_ENTRIES` 50M、`FVA_MAX_SNAPSHOT_BYTES` 4 GiB）；
-  - 大文件扫描上限 `FVA_MAX_FILE_BYTES=16 MiB` 与课程函数提取兼容 `FVA_ALLOW_COURSE_EXTRACTOR_OMISSIONS=1`；
-  - Linux 等仓库跨平台大小写冲突路径（如 `xt_RATEEST.h`/`xt_rateest.h`）启用 `FVA_SKIP_CONFLICTING_PATHS=1` 跳过冲突项导出；
-  - 历史镜像通过 GitHub 代理预填充（直连过慢），仓库模块离线物化快照；
-  - 切换 WorkBuddy 账号池中的账号继续完成。
+- `function_only`：并发 8，墙钟约 50 分钟；无失败尝试。
+- `rag_context`：并发 2；因 WorkBuddy 额度耗尽、快照存储配额、跨平台大小写路径冲突等分多轮续跑（run1–run9），从 run1 启动到 run9 完成累计墙钟约 36 小时；300 条成功测量中 292 条含 token 数值，其余 8 条为 `null`（未记录，不按 0 计）。
+- 成本口径：token 为 WorkBuddy 网关 usage 返回的输入/输出，包含重复发送的上下文；样本耗时之和受并发、快照准备与网关等待影响，不能当作墙钟时间。`max_output_tokens=2048` 只是请求参数：`function_only` 每条样本只调用一次模型，300 条中有 228 条 `output_tokens>2048`，最大为 50,227（`idx=195691`）。这说明网关返回的 completion token 实际不受该请求值硬限制，或计入了推理输出；留存记录没有回显两者，只能确认 2048 不是有效的总量上限，不能拿它解释 token 总量。
+
+**失败与重试（单独统计）**。`artifacts/ablation_full/tasks.sqlite3` 中 9 个续跑任务共有 1,342 条输入记录：300 条最终成功（300 个不同 idx）、1,042 条失败尝试。失败错误码：`interrupted` 894、`snapshot_export_failed` 42、`model_failed` 33、`timeout` 16、`function_not_found` 16、`function_scan_limit` 16、`storage_quota_exceeded` 10、`repository_fetch_failed` 10、`snapshot_too_large` 4、`repository_fetch_timeout` 1。
+
+| `rag_context` 尝试 | 记录数 | 模型调用 | 工具调用 | 输入 tokens | 输出 tokens | 样本耗时之和 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 最终成功 | 300 | 6,885 | 6,556 | 103,551,645（292 条） | 9,665,235（292 条） | 132,579.1 s |
+| 失败尝试 | 1,042 | 566（1,034 条） | 536（1,034 条） | 未留存（0/1,042 条） | 未留存（0/1,042 条） | 34,323.2 s（1,034 条） |
+| 已有记录合计 | 1,342 | 7,451（1,334 条） | 7,092（1,334 条） | 103,551,645（292 条） | 9,665,235（292 条） | 166,902.4 s（1,334 条） |
+
+- 失败尝试的输入/输出 token 字段全部缺失，不能按 0 计；另有 8 条失败尝试的调用数与耗时也是 `null`。表中括号是该列有值的记录数，合计只用已有记录相加，因此不是完整成本。失败尝试没有成功补成任何预测。
+
+**本轮依赖的本地实验改动（未提交，也不在本 PR 内）**。下列环境变量在 `main @ 05020ea` 中均未被读取，只在实验时对 6 个 backend 文件的未提交改动里生效：
+
+- `backend/app/agent/runner.py`：接入 OpenAI 兼容桥接的 `FVA_MODEL_BASE_URL`、`FVA_MODEL_API_KEY`（并开启流式），用 `FVA_REASONING_EFFORT=high` 设置 `reasoning_effort`。
+- `backend/app/main.py`：读取 `FVA_STORAGE_MAX_BYTES=80 GiB`、`FVA_STORAGE_MAX_ENTRIES=50M`、`FVA_MAX_SNAPSHOT_BYTES=4 GiB`、`FVA_MAX_FILE_BYTES=16 MiB`、`FVA_ALLOW_COURSE_EXTRACTOR_OMISSIONS=1`、`FVA_SKIP_CONFLICTING_PATHS=1`、`FVA_SKIP_NON_CODE_INVALID_PATHS=1`，并构造带对应参数的 Git 客户端和仓库适配器。
+- `backend/app/repository/adapters.py`、`gitclient.py`、`locate.py`、`tools.py`：把全局条目上限传入快照存储，新增大小写冲突路径跳过参数，并把定位扫描字节上限传入函数定位。`FVA_STORAGE_DIR` 是 `main` 已支持的变量，不属于这些新增项。
+
+因此，在干净 `main` 上设置上述变量不会生效，按其默认配额运行大仓库会触及原有上限并失败；要复现本轮全量需要另行实现同等本地改动，或在包含这些能力的版本上重跑。这些改动不修改提示词、工具 API 或评分规则，但跳过冲突/非法路径**会改变物化快照包含的文件集合**（可能少少量文件），不能把本轮描述为对默认行为的零干预对照。历史镜像另经 GitHub 代理预填充（直连过慢）后由仓库模块离线物化，期间还切换了 WorkBuddy 账号池中的账号继续运行。
 
 ---
 
@@ -348,10 +377,11 @@ cd frontend && npm install && npm run dev   # http://127.0.0.1:5173，/api 代�
 
 ```sh
 export PYTHONPATH=backend
-python -m app.rag.catalog build data/knowledge.jsonl storage/history.sqlite3
+export DATA=data/dataset                # 课程下发的 test.jsonl、knowledge.jsonl、evaluation.py
+python -m app.rag.catalog build "$DATA/knowledge.jsonl" storage/history.sqlite3
 export DEEPSEEK_API_KEY=...            # 或 OPENAI_API_KEY + OPENAI_BASE_URL
 export FVA_MODEL=deepseek-v4.1-flash
-export FVA_PROMPT_VERSION=conditions-v3
+export FVA_PROMPT_VERSION=conditions-v3  # 只影响 conditions 模式；另两种模式用各自固定的专用提示词
 export FVA_RAG_BACKEND=fts5
 export FVA_HISTORY_INDEX=storage/history.sqlite3
 uv run uvicorn app.main:build_app --factory --app-dir backend --host 127.0.0.1 --port 8000
@@ -360,20 +390,23 @@ uv run uvicorn app.main:build_app --factory --app-dir backend --host 127.0.0.1 -
 批量检测与导出：
 
 ```sh
-curl -F "file=@data/test.jsonl" -F "mode=conditions" http://127.0.0.1:8000/api/batches
+DATA=data/dataset
+curl -F "file=@$DATA/test.jsonl" -F "mode=conditions" http://127.0.0.1:8000/api/batches
 curl -o artifacts/result.jsonl http://127.0.0.1:8000/api/tasks/{id}/result.jsonl
-PYTHONPATH=backend python -m app.evaluation --evaluator data/evaluation.py --dataset data/test.jsonl --result artifacts/result.jsonl
+PYTHONPATH=backend python -m app.evaluation --evaluator "$DATA/evaluation.py" --dataset "$DATA/test.jsonl" --result artifacts/result.jsonl
 ```
 
 > FTS5 默认后端下，必须通过 `/api/snapshots`、`/api/batches`、`/api/reviews` 提交，让服务端记录修复提交以在检索中排除；直接提交裸 `snapshot_ref` 时检索返回依赖错误。
 
+> 以上命令使用课程约定的 `data/dataset/` 目录，演示干净 `main` 的默认入口。5.6 的全量实验用的是放在 `data/` 下的本地副本，并依赖未提交的本地改动及 `FVA_TIMEOUT_SECONDS=900` 等参数；直接按上述默认入口运行时大仓库可能触及默认配额，不能直接复现全量结果。
+
 
 ## 8. 局限性与改进方向
 
-1. **口径差异**：本轮 `function_only`/`rag_context` 走 WorkBuddy 渠道（标注 1214）且 900 秒时限，`conditions` 行为 `docs/evaluation.md` 的原官方渠道（300 秒）记录；三行不是严格同配置对照。若要严谨归因 Q2，应在同一模型/渠道/预算下重跑三组（或统一口径）。
+1. **口径差异**：本轮 `function_only`/`rag_context` 走 WorkBuddy 渠道（标注 1214）、用各自的模式专用提示词并限时 900 秒；`conditions` 行为 `docs/evaluation.md` 的原官方渠道记录（`conditions-v3`、基准 300 秒且其中 1 条延长到 600 秒）；三行不是严格同配置对照。此外 WorkBuddy 返回的输出 token 实测超过请求的 `max_output_tokens=2048`，实际生效上限未确认，不能把 2048 当成有效输出预算。若要严谨归因 Q2，应在同一模型/渠道/提示词/预算下重跑三组（或统一口径）。
 2. **单用户、无鉴权**：当前仅支持本地单用户、单 Uvicorn worker；任务 ID 不是访问凭证；进程内锁不适用多进程部署；公开部署前需补认证与授权。
-3. **快照存储治理**：默认配额（单快照 256 MiB/2 GiB 总量/20 万条目）不足以容纳 150 对全量大仓库；本次调大后完成，但已发布快照不自动回收，长期需引用计数/到期释放。
-4. **跨平台路径冲突**：Linux 等仓库有仅大小写不同的路径（如 `xt_RATEEST.h`/`xt_rateest.h`）；Windows 下默认导出失败。本次用“跳过冲突项”的导出模式绕过，可能少导出少量文件；根本做法是在大小写敏感文件系统（或 Linux 部署）上导出。
+3. **快照存储治理**：默认配额（单快照 256 MiB/2 GiB 总量/20 万条目）不足以容纳 150 对全量大仓库；本次靠未提交的本地实验改动调大后完成（见 5.6，本 PR 不含该改动），但已发布快照不自动回收，长期需引用计数/到期释放。
+4. **跨平台路径冲突**：Linux 等仓库有仅大小写不同的路径（如 `xt_RATEEST.h`/`xt_rateest.h`）；Windows 下默认导出失败。本次用未提交的“跳过冲突项”导出开关绕过，可能少导出少量文件并改变快照内容（见 5.6）；根本做法是在大小写敏感文件系统（或 Linux 部署）上导出。
 5. **文本级定位**：`locate_function`/`find_symbol` 为文本/词法启发式，无宏展开、条件编译与完整 AST；Bot 的改动函数识别用 tree-sitter 是补充。大文件（>2 MiB 默认）可能被跳过导致 `function_scan_limit`（本次放宽到 16 MiB 后缓解）。
 6. **模型渠道**：WorkBuddy 兼容桥接非官方接口，存在上游限流、账号额度耗尽与封控风险；本次发生多次额度中断与续跑；正式实验宜用官方 DeepSeek API 或稳定渠道。
 7. **结果解读**：`rag_context → conditions` 的 P-C 只小幅提升且漏报增加；`conditions` 的逐样本预测未提供，未做转移分析。单次全量实验也应留意随机性。
